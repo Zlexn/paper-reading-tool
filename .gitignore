@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Local virtualenvs and fallback deps
+.venv/
+.local/
+/tmp/
+
+# Environment and secrets
+.env
+.env.local
+.env.*
+!.env.example
+!apps/web/.env.example
+
+# Node / frontend
+node_modules/
+apps/web/node_modules/
+.next/
+apps/web/.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# Local databases and SQLite sidecars
+data/app.db
+data/app.db-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+
+# Local storage artifacts
+data/demo_seed.pdf
+data/sample_round1b.pdf
+data/papers/*.pdf
+data/audio/*
+!data/audio/.gitkeep
+!data/papers/.gitkeep
+!data/cache/.gitkeep
+
+# Generated caches and logs
+data/cache/*
+!data/cache/.gitkeep
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.codex

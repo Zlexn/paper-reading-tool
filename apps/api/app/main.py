@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from app.config import settings
+from app.db import init_db
+from app.services.papers import (
+    GlossaryTermNotFoundError,
+    LlmUnavailableError,
+    PaperNotFoundError,
+    answer_question,
+    copy_registered_file,
+    create_pending_paper,
+    get_capabilities,
+    get_paper_detail,
+    list_papers,
+    process_paper_ingestion,
+    review_translation,
+    run_speech_practice,
+    save_audio_upload,
+    save_upload_to_storage,
+    translate_paper,
+    translate_paragraph,
+    update_glossary_term,
+)
+from app.services.speech import SpeechAdapterError
+
+
+class RegisterPaperRequest(BaseModel):
+    path: str = Field(..., description="Local filesystem path to a PDF accessible by the API process")
+
+
+class TranslatePaperRequest(BaseModel):
+    force: bool = False
+
+
+class QuestionRequest(BaseModel):
+    question: str
+    top_k: int = 6
+
+
+class ReviewTranslationRequest(BaseModel):
+    user_translation: str
+
+
+class UpdateGlossaryTermRequest(BaseModel):
+    translation: str
+    explanation: str = ""
+    is_locked: bool = True
+
+
+app = FastAPI(title=settings.app_name)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    init_db()
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "app": settings.app_name}
+
+
+@app.get("/capabilities")
+async def capabilities() -> dict:
+    return get_capabilities()
+
+
+@app.get("/papers")
+async def papers() -> list[dict]:
+    return list_papers()
+
+
+@app.post("/papers/upload")
+async def upload_paper(background_tasks: BackgroundTasks, file: UploadFile = File(...)) -> dict:
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Please upload a PDF file")
+    paper_id = create_pending_paper(
+        original_filename=file.filename or "paper.pdf",
+        source_type="upload",
+        source_path=file.filename or "",
+        stored_pdf_path="pending",
+    )
+    stored_path = await save_upload_to_storage(file, paper_id)
+    # Update stored path now that the file is saved.
+    from app.db import get_connection
+    from app.services.papers import utc_now
+
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE papers SET stored_pdf_path = ?, updated_at = ? WHERE id = ?",
+            (str(stored_path), utc_now(), paper_id),
+        )
+        conn.commit()
+    background_tasks.add_task(process_paper_ingestion, paper_id, str(stored_path))
+    return {"paper_id": paper_id, "status": "processing"}
+
+
+@app.post("/papers/register")
+async def register_paper(request: RegisterPaperRequest, background_tasks: BackgroundTasks) -> dict:
+    source_path = Path(request.path).expanduser()
+    if not source_path.exists() or source_path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Path must point to an existing PDF file")
+    paper_id = create_pending_paper(
+        original_filename=source_path.name,
+        source_type="registered",
+        source_path=str(source_path),
+        stored_pdf_path="pending",
+    )
+    stored_path = copy_registered_file(source_path, paper_id)
+    from app.db import get_connection
+    from app.services.papers import utc_now
+
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE papers SET stored_pdf_path = ?, updated_at = ? WHERE id = ?",
+            (str(stored_path), utc_now(), paper_id),
+        )
+        conn.commit()
+    background_tasks.add_task(process_paper_ingestion, paper_id, str(stored_path))
+    return {"paper_id": paper_id, "status": "processing"}
+
+
+@app.get("/papers/{paper_id}")
+async def paper_detail(paper_id: str) -> dict:
+    try:
+        return get_paper_detail(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.post("/papers/{paper_id}/translate")
+async def trigger_paper_translation(paper_id: str, request: TranslatePaperRequest) -> dict:
+    try:
+        return translate_paper(paper_id, force=request.force)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/papers/{paper_id}/qa")
+async def paper_qa(paper_id: str, request: QuestionRequest) -> dict:
+    try:
+        return answer_question(paper_id, request.question, request.top_k)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.patch("/glossary/{glossary_term_id}")
+async def patch_glossary_term(glossary_term_id: str, request: UpdateGlossaryTermRequest) -> dict:
+    try:
+        return update_glossary_term(
+            glossary_term_id=glossary_term_id,
+            translation=request.translation,
+            explanation=request.explanation,
+            is_locked=request.is_locked,
+        )
+    except GlossaryTermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Glossary term not found") from exc
+
+
+@app.post("/paragraphs/{paragraph_id}/translate")
+async def trigger_paragraph_translation(paragraph_id: str) -> dict:
+    try:
+        return translate_paragraph(paragraph_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paragraph not found") from exc
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/paragraphs/{paragraph_id}/review-translation")
+async def paragraph_review_translation(paragraph_id: str, request: ReviewTranslationRequest) -> dict:
+    try:
+        return review_translation(paragraph_id, request.user_translation)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paragraph not found") from exc
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/paragraphs/{paragraph_id}/speech-practice")
+async def paragraph_speech_practice(
+    paragraph_id: str,
+    audio: UploadFile = File(...),
+    source: str = Form(default="upload"),
+) -> dict:
+    content = await audio.read()
+    await audio.close()
+    stored_path = await save_audio_upload(audio.filename or f"{source}.webm", content)
+    try:
+        report = run_speech_practice(paragraph_id, stored_path)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paragraph not found") from exc
+    except SpeechAdapterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return report

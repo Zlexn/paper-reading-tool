@@ -1,0 +1,82 @@
+import {
+  Capabilities,
+  PaperDetail,
+  PaperSummary,
+  PaperTranslationResponse,
+  ParagraphTranslationResponse,
+  QaResponse,
+  SpeechPracticeReport,
+  TranslationReview,
+  UpdatedGlossaryTerm,
+} from "@/lib/types";
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    cache: "no-store",
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const payload = await response.json();
+      message = payload.detail || message;
+    } catch {
+      // Keep the default message.
+    }
+    throw new Error(message);
+  }
+
+  return (await response.json()) as T;
+}
+
+export const api = {
+  capabilities: () => request<Capabilities>("/capabilities"),
+  papers: () => request<PaperSummary[]>("/papers"),
+  paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),
+  uploadPaper: (formData: FormData) =>
+    request<{ paper_id: string; status: string }>("/papers/upload", {
+      method: "POST",
+      body: formData,
+    }),
+  registerPaper: (path: string) =>
+    request<{ paper_id: string; status: string }>("/papers/register", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  translatePaper: (paperId: string, force = false) =>
+    request<PaperTranslationResponse>(`/papers/${paperId}/translate`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  qa: (paperId: string, question: string) =>
+    request<QaResponse>(`/papers/${paperId}/qa`, {
+      method: "POST",
+      body: JSON.stringify({ question, top_k: 6 }),
+    }),
+  updateGlossaryTerm: (glossaryTermId: string, payload: { translation: string; explanation: string; is_locked: boolean }) =>
+    request<UpdatedGlossaryTerm>(`/glossary/${glossaryTermId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  translateParagraph: (paragraphId: string) =>
+    request<ParagraphTranslationResponse>(`/paragraphs/${paragraphId}/translate`, {
+      method: "POST",
+    }),
+  reviewTranslation: (paragraphId: string, userTranslation: string) =>
+    request<TranslationReview>(`/paragraphs/${paragraphId}/review-translation`, {
+      method: "POST",
+      body: JSON.stringify({ user_translation: userTranslation }),
+    }),
+  speechPractice: (paragraphId: string, formData: FormData) =>
+    request<SpeechPracticeReport>(`/paragraphs/${paragraphId}/speech-practice`, {
+      method: "POST",
+      body: formData,
+    }),
+};

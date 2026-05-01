@@ -1,0 +1,142 @@
+export type Capabilities = {
+  deepseek_configured: boolean;
+  faster_whisper_available: boolean;
+  azure_pronunciation_enabled: boolean;
+};
+
+export type TranslationOverview = {
+  paper_status: string;
+  paragraph_total: number;
+  paragraph_translated: number;
+  paragraph_pending: number;
+  paragraph_processing: number;
+  paragraph_error: number;
+};
+
+export type PaperSummary = {
+  id: string;
+  title: string;
+  authors: string;
+  original_filename: string;
+  status: string;
+  translation_status: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+  paragraph_count: number;
+  translated_paragraphs: number;
+  translation_overview: TranslationOverview;
+};
+
+export type Paragraph = {
+  id: string;
+  paper_id: string;
+  section_id: string | null;
+  section_title: string;
+  paragraph_index: number;
+  page_number: number;
+  original_text: string;
+  translated_text: string;
+  translation_status: string;
+  translation_label: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GlossaryTerm = {
+  id: string;
+  paper_id: string;
+  term: string;
+  translation: string;
+  explanation: string;
+  is_locked: boolean;
+  is_user_edited: boolean;
+  source_paragraph_ids: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaperDetail = {
+  id: string;
+  title: string;
+  authors: string;
+  original_filename: string;
+  stored_pdf_path: string;
+  source_type: string;
+  source_path: string;
+  status: string;
+  translation_status: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+  translation_overview: TranslationOverview;
+  paragraphs: Paragraph[];
+  glossary: GlossaryTerm[];
+};
+
+export type QaResponse = {
+  answer: string;
+  citations: string[];
+  confidence: string;
+  answer_language: string;
+  contexts: Array<{
+    id: string;
+    section_title: string;
+    page_number: number;
+    original_text: string;
+    translated_text: string;
+  }>;
+};
+
+export type TranslationReview = {
+  score: number;
+  dimension_scores: {
+    accuracy: number;
+    fluency: number;
+    terminology: number;
+  };
+  strengths: string[];
+  priority_improvements: string[];
+  error_analysis: Array<{
+    issue: string;
+    severity?: string;
+    source_fragment: string;
+    user_fragment: string;
+    advice: string;
+  }>;
+  corrected_translation: string;
+  explanation: string;
+};
+
+export type SpeechPracticeReport = {
+  transcript: string;
+  mode: string;
+  accuracy_score: number;
+  wer: number;
+  missing_words: string[];
+  extra_words: string[];
+  substitutions: Array<{
+    expected: string;
+    heard: string;
+  }>;
+  feedback: string[];
+};
+
+export type UpdatedGlossaryTerm = GlossaryTerm;
+
+export type ParagraphTranslationResponse = {
+  paragraph_id: string;
+  paper_id: string;
+  translation: string;
+  paragraph_translation_status: string;
+  paper_translation_status: string;
+  translation_overview: TranslationOverview;
+  glossary_terms: number;
+};
+
+export type PaperTranslationResponse = {
+  translated: number;
+  glossary_terms: number;
+  translation_status: string;
+  translation_overview: TranslationOverview;
+};

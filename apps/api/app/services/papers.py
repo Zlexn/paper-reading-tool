@@ -1,0 +1,722 @@
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import UploadFile
+
+from app.config import settings
+from app.db import get_connection
+from app.services.llm import (
+    answer_question as llm_answer_question,
+    client as llm_client,
+    extract_glossary_entries,
+    review_translation as llm_review_translation,
+    translate_paragraph_batch,
+)
+from app.services.pdf_parser import ParsedPaper, parse_pdf
+from app.services.speech import speech_service
+from app.utils.text import build_match_query
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class PaperNotFoundError(FileNotFoundError):
+    pass
+
+
+class GlossaryTermNotFoundError(FileNotFoundError):
+    pass
+
+
+class LlmUnavailableError(RuntimeError):
+    pass
+
+
+def create_pending_paper(original_filename: str, source_type: str, source_path: str, stored_pdf_path: str) -> str:
+    paper_id = str(uuid.uuid4())
+    now = utc_now()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO papers (
+                id, title, authors, original_filename, stored_pdf_path, source_type, source_path,
+                status, translation_status, error_message, created_at, updated_at
+            ) VALUES (?, '', '', ?, ?, ?, ?, 'processing', 'pending', '', ?, ?)
+            """,
+            (paper_id, original_filename, stored_pdf_path, source_type, source_path, now, now),
+        )
+        conn.commit()
+    return paper_id
+
+
+async def save_upload_to_storage(upload: UploadFile, paper_id: str) -> Path:
+    suffix = Path(upload.filename or "paper.pdf").suffix or ".pdf"
+    stored_path = settings.paper_dir / f"{paper_id}{suffix}"
+    with stored_path.open("wb") as target:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            target.write(chunk)
+    await upload.close()
+    return stored_path
+
+
+def copy_registered_file(source_path: Path, paper_id: str) -> Path:
+    suffix = source_path.suffix or ".pdf"
+    stored_path = settings.paper_dir / f"{paper_id}{suffix}"
+    shutil.copy2(source_path, stored_path)
+    return stored_path
+
+
+def _paper_translation_stats(conn, paper_id: str) -> dict[str, int]:
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_count,
+            SUM(CASE WHEN translation_status = 'done' AND translated_text != '' THEN 1 ELSE 0 END) AS translated_count,
+            SUM(CASE WHEN translation_status = 'processing' THEN 1 ELSE 0 END) AS processing_count,
+            SUM(CASE WHEN translation_status = 'error' THEN 1 ELSE 0 END) AS error_count,
+            SUM(CASE WHEN translated_text = '' OR translation_status != 'done' THEN 1 ELSE 0 END) AS pending_count
+        FROM paragraphs
+        WHERE paper_id = ?
+        """,
+        (paper_id,),
+    ).fetchone()
+    return {
+        "total_count": int(row["total_count"] or 0),
+        "translated_count": int(row["translated_count"] or 0),
+        "processing_count": int(row["processing_count"] or 0),
+        "error_count": int(row["error_count"] or 0),
+        "pending_count": int(row["pending_count"] or 0),
+    }
+
+
+def _paper_translation_overview(conn, paper_id: str) -> dict[str, Any]:
+    stats = _paper_translation_stats(conn, paper_id)
+    if stats["total_count"] == 0:
+        paper_status = "pending"
+    elif stats["translated_count"] == stats["total_count"]:
+        paper_status = "ready"
+    elif stats["processing_count"] > 0:
+        paper_status = "processing"
+    else:
+        paper_status = "pending"
+    return {
+        "paper_status": paper_status,
+        "paragraph_total": stats["total_count"],
+        "paragraph_translated": stats["translated_count"],
+        "paragraph_pending": stats["pending_count"],
+        "paragraph_processing": stats["processing_count"],
+        "paragraph_error": stats["error_count"],
+    }
+
+
+def _paragraph_translation_label(row: Any) -> str:
+    if row["translation_status"] == "done" and row["translated_text"]:
+        return "translated"
+    if row["translation_status"] == "processing":
+        return "translating"
+    if row["translation_status"] == "error":
+        return "error"
+    return "not_translated"
+
+
+def _locked_glossary_terms(conn, paper_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT term, translation, explanation FROM glossary_terms WHERE paper_id = ? AND is_locked = 1 ORDER BY term COLLATE NOCASE ASC",
+        (paper_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _rebuild_paragraphs_fts(conn, paper_id: str) -> None:
+    conn.execute("DELETE FROM paragraphs_fts WHERE paper_id = ?", (paper_id,))
+    rows = conn.execute(
+        """
+        SELECT id, paper_id, section_title, original_text, translated_text
+        FROM paragraphs
+        WHERE paper_id = ?
+        ORDER BY paragraph_index ASC
+        """,
+        (paper_id,),
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "INSERT INTO paragraphs_fts (paragraph_id, paper_id, section_title, original_text, translated_text) VALUES (?, ?, ?, ?, ?)",
+            (
+                row["id"],
+                row["paper_id"],
+                row["section_title"],
+                row["original_text"],
+                row["translated_text"],
+            ),
+        )
+
+
+def _sync_paper_translation_status(conn, paper_id: str) -> str:
+    overview = _paper_translation_overview(conn, paper_id)
+    conn.execute(
+        "UPDATE papers SET translation_status = ?, updated_at = ? WHERE id = ?",
+        (overview["paper_status"], utc_now(), paper_id),
+    )
+    return str(overview["paper_status"])
+
+
+def _insert_parsed_paper(conn, paper_id: str, parsed: ParsedPaper) -> None:
+    now = utc_now()
+    conn.execute("DELETE FROM sections WHERE paper_id = ?", (paper_id,))
+    conn.execute("DELETE FROM paragraphs WHERE paper_id = ?", (paper_id,))
+    conn.execute("DELETE FROM paragraphs_fts WHERE paper_id = ?", (paper_id,))
+
+    section_map: dict[str, str] = {}
+    section_order: list[str] = []
+    for paragraph in parsed.paragraphs:
+        if paragraph.section_title not in section_map:
+            section_id = str(uuid.uuid4())
+            section_map[paragraph.section_title] = section_id
+            section_order.append(paragraph.section_title)
+            conn.execute(
+                "INSERT INTO sections (id, paper_id, section_index, title, created_at) VALUES (?, ?, ?, ?, ?)",
+                (section_id, paper_id, len(section_order) - 1, paragraph.section_title, now),
+            )
+
+    for paragraph in parsed.paragraphs:
+        paragraph_id = str(uuid.uuid4())
+        section_id = section_map[paragraph.section_title]
+        conn.execute(
+            """
+            INSERT INTO paragraphs (
+                id, paper_id, section_id, section_title, paragraph_index, page_number,
+                original_text, translated_text, translation_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)
+            """,
+            (
+                paragraph_id,
+                paper_id,
+                section_id,
+                paragraph.section_title,
+                paragraph.paragraph_index,
+                paragraph.page_number,
+                paragraph.text,
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO paragraphs_fts (paragraph_id, paper_id, section_title, original_text, translated_text) VALUES (?, ?, ?, ?, '')",
+            (paragraph_id, paper_id, paragraph.section_title, paragraph.text),
+        )
+
+    conn.execute(
+        "UPDATE papers SET title = ?, authors = ?, status = 'ready', updated_at = ? WHERE id = ?",
+        (parsed.title, parsed.authors, now, paper_id),
+    )
+
+
+def process_paper_ingestion(paper_id: str, stored_pdf_path: str) -> None:
+    try:
+        parsed = parse_pdf(Path(stored_pdf_path))
+        with get_connection() as conn:
+            _insert_parsed_paper(conn, paper_id, parsed)
+            conn.commit()
+        if settings.auto_translate_on_ingest and llm_client.is_configured():
+            translate_paper(paper_id)
+    except Exception as exc:  # noqa: BLE001
+        with get_connection() as conn:
+            conn.execute(
+                "UPDATE papers SET status = 'error', error_message = ?, updated_at = ? WHERE id = ?",
+                (str(exc), utc_now(), paper_id),
+            )
+            conn.commit()
+
+
+def ensure_paper_exists(paper_id: str) -> None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if not row:
+            raise PaperNotFoundError(paper_id)
+
+
+def list_papers() -> list[dict[str, Any]]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                p.id,
+                p.title,
+                p.authors,
+                p.original_filename,
+                p.status,
+                p.translation_status,
+                p.error_message,
+                p.created_at,
+                p.updated_at,
+                COUNT(par.id) AS paragraph_count,
+                COALESCE(SUM(CASE WHEN par.translated_text != '' THEN 1 ELSE 0 END), 0) AS translated_paragraphs
+            FROM papers p
+            LEFT JOIN paragraphs par ON par.paper_id = p.id
+            GROUP BY p.id
+            ORDER BY p.created_at DESC
+            """
+        ).fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            payload = dict(row)
+            overview = _paper_translation_overview(conn, payload["id"])
+            payload["translation_overview"] = overview
+            results.append(payload)
+    return results
+
+
+def get_paper_detail(paper_id: str) -> dict[str, Any]:
+    with get_connection() as conn:
+        paper = conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if not paper:
+            raise PaperNotFoundError(paper_id)
+        paragraphs = conn.execute(
+            "SELECT * FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+        glossary = conn.execute(
+            "SELECT * FROM glossary_terms WHERE paper_id = ? ORDER BY term COLLATE NOCASE ASC",
+            (paper_id,),
+        ).fetchall()
+        overview = _paper_translation_overview(conn, paper_id)
+    result = dict(paper)
+    result["translation_overview"] = overview
+    result["paragraphs"] = [
+        {
+            **dict(row),
+            "translation_label": _paragraph_translation_label(row),
+        }
+        for row in paragraphs
+    ]
+    result["glossary"] = [
+        {
+            **dict(row),
+            "is_locked": bool(row["is_locked"]),
+            "is_user_edited": bool(row["is_user_edited"]),
+            "source_paragraph_ids": json.loads(row["source_paragraph_ids"] or "[]"),
+        }
+        for row in glossary
+    ]
+    return result
+
+
+def update_glossary_term(
+    glossary_term_id: str,
+    translation: str,
+    explanation: str,
+    is_locked: bool,
+) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM glossary_terms WHERE id = ?",
+            (glossary_term_id,),
+        ).fetchone()
+        if not row:
+            raise GlossaryTermNotFoundError(glossary_term_id)
+        now = utc_now()
+        conn.execute(
+            """
+            UPDATE glossary_terms
+            SET translation = ?, explanation = ?, is_locked = ?, is_user_edited = 1, updated_at = ?
+            WHERE id = ?
+            """,
+            (translation.strip(), explanation.strip(), int(is_locked), now, glossary_term_id),
+        )
+        conn.commit()
+        updated = conn.execute(
+            "SELECT * FROM glossary_terms WHERE id = ?",
+            (glossary_term_id,),
+        ).fetchone()
+    return {
+        **dict(updated),
+        "is_locked": bool(updated["is_locked"]),
+        "is_user_edited": bool(updated["is_user_edited"]),
+        "source_paragraph_ids": json.loads(updated["source_paragraph_ids"] or "[]"),
+    }
+
+
+def translate_paper(paper_id: str, force: bool = False) -> dict[str, Any]:
+    ensure_paper_exists(paper_id)
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE papers SET translation_status = 'processing', updated_at = ? WHERE id = ?",
+            (utc_now(), paper_id),
+        )
+        if force:
+            conn.execute(
+                "UPDATE paragraphs SET translated_text = '', translation_status = 'pending', updated_at = ? WHERE paper_id = ?",
+                (utc_now(), paper_id),
+            )
+            conn.execute(
+                "DELETE FROM glossary_terms WHERE paper_id = ? AND is_locked = 0",
+                (paper_id,),
+            )
+            _rebuild_paragraphs_fts(conn, paper_id)
+        paragraphs = conn.execute(
+            "SELECT id, original_text FROM paragraphs WHERE paper_id = ? AND (translated_text = '' OR translation_status != 'done') ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+        locked_terms = _locked_glossary_terms(conn, paper_id)
+        conn.commit()
+
+    if not paragraphs:
+        glossary_count = 0
+        with get_connection() as conn:
+            glossary_row = conn.execute(
+                "SELECT COUNT(*) AS glossary_count FROM glossary_terms WHERE paper_id = ?",
+                (paper_id,),
+            ).fetchone()
+            paragraph_row = conn.execute(
+                "SELECT COUNT(*) AS paragraph_count FROM paragraphs WHERE paper_id = ?",
+                (paper_id,),
+            ).fetchone()
+            glossary_count = int(glossary_row["glossary_count"] or 0)
+            paragraph_count = int(paragraph_row["paragraph_count"] or 0)
+        if glossary_count == 0 and paragraph_count > 0:
+            glossary_count = refresh_glossary(paper_id)
+        with get_connection() as conn:
+            status = _sync_paper_translation_status(conn, paper_id)
+            overview = _paper_translation_overview(conn, paper_id)
+            conn.commit()
+        return {"translated": 0, "glossary_terms": glossary_count, "translation_status": status, "translation_overview": overview}
+
+    translated_count = 0
+    with get_connection() as conn:
+        for index in range(0, len(paragraphs), 6):
+            batch_rows = paragraphs[index : index + 6]
+            batch_payload = [{"id": row["id"], "text": row["original_text"]} for row in batch_rows]
+            translations = translate_paragraph_batch(batch_payload, glossary_terms=locked_terms)
+            translation_map = {item["id"]: item["translation"] for item in translations}
+            for row in batch_rows:
+                translation = translation_map.get(row["id"], "")
+                if not translation:
+                    continue
+                translated_count += 1
+                now = utc_now()
+                conn.execute(
+                    "UPDATE paragraphs SET translated_text = ?, translation_status = 'done', updated_at = ? WHERE id = ?",
+                    (translation, now, row["id"]),
+                )
+        _rebuild_paragraphs_fts(conn, paper_id)
+        conn.commit()
+
+    glossary_count = refresh_glossary(paper_id)
+    with get_connection() as conn:
+        status = _sync_paper_translation_status(conn, paper_id)
+        overview = _paper_translation_overview(conn, paper_id)
+        conn.commit()
+    return {
+        "translated": translated_count,
+        "glossary_terms": glossary_count,
+        "translation_status": status,
+        "translation_overview": overview,
+    }
+
+
+def translate_paragraph(paragraph_id: str) -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, paper_id, section_title, original_text FROM paragraphs WHERE id = ?",
+            (paragraph_id,),
+        ).fetchone()
+        if not row:
+            raise PaperNotFoundError(paragraph_id)
+        locked_terms = _locked_glossary_terms(conn, row["paper_id"])
+        translation = translate_paragraph_batch(
+            [{"id": row["id"], "text": row["original_text"]}],
+            glossary_terms=locked_terms,
+        )[0]["translation"]
+        now = utc_now()
+        conn.execute(
+            "UPDATE paragraphs SET translated_text = ?, translation_status = 'done', updated_at = ? WHERE id = ?",
+            (translation, now, paragraph_id),
+        )
+        _rebuild_paragraphs_fts(conn, row["paper_id"])
+        paper_status = _sync_paper_translation_status(conn, row["paper_id"])
+        overview = _paper_translation_overview(conn, row["paper_id"])
+        conn.commit()
+    glossary_count = refresh_glossary(row["paper_id"])
+    return {
+        "paragraph_id": paragraph_id,
+        "paper_id": row["paper_id"],
+        "translation": translation,
+        "paragraph_translation_status": "translated",
+        "paper_translation_status": paper_status,
+        "translation_overview": overview,
+        "glossary_terms": glossary_count,
+    }
+
+
+def refresh_glossary(paper_id: str) -> int:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, original_text, translated_text FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+        locked_terms = _locked_glossary_terms(conn, paper_id)
+        existing_rows = conn.execute(
+            "SELECT * FROM glossary_terms WHERE paper_id = ?",
+            (paper_id,),
+        ).fetchall()
+    chunks: list[list[dict[str, Any]]] = []
+    chunk_size = settings.glossary_chunk_size
+    current: list[dict[str, Any]] = []
+    for row in rows:
+        current.append(
+            {
+                "id": row["id"],
+                "text": row["original_text"],
+                "translation": row["translated_text"],
+            }
+        )
+        if len(current) >= chunk_size:
+            chunks.append(current)
+            current = []
+    if current:
+        chunks.append(current)
+
+    merged: dict[str, dict[str, Any]] = {}
+    existing_by_key = {dict(row)["term"].strip().lower(): dict(row) for row in existing_rows}
+    for chunk in chunks:
+        for item in extract_glossary_entries(chunk, locked_terms=locked_terms):
+            key = item["term"].strip().lower()
+            existing = existing_by_key.get(key)
+            if existing and existing.get("is_locked"):
+                merged[key] = {
+                    "term": existing["term"].strip(),
+                    "translation": existing["translation"].strip(),
+                    "explanation": (existing.get("explanation") or "").strip(),
+                    "paragraph_ids": sorted({*json.loads(existing.get("source_paragraph_ids") or "[]"), *item.get("paragraph_ids", [])}),
+                    "is_locked": 1,
+                    "is_user_edited": existing.get("is_user_edited", 0),
+                    "id": existing["id"],
+                }
+                continue
+            if existing and existing.get("is_user_edited"):
+                merged[key] = {
+                    "term": existing["term"].strip(),
+                    "translation": existing["translation"].strip(),
+                    "explanation": (existing.get("explanation") or item.get("explanation", "")).strip(),
+                    "paragraph_ids": sorted({*json.loads(existing.get("source_paragraph_ids") or "[]"), *item.get("paragraph_ids", [])}),
+                    "is_locked": int(existing.get("is_locked", 0)),
+                    "is_user_edited": 1,
+                    "id": existing["id"],
+                }
+                continue
+            if key not in merged:
+                merged[key] = {
+                    "term": item["term"].strip(),
+                    "translation": item["translation"].strip(),
+                    "explanation": item.get("explanation", "").strip(),
+                    "paragraph_ids": list(item.get("paragraph_ids", [])),
+                    "is_locked": int(existing.get("is_locked", 0)) if existing else 0,
+                    "is_user_edited": int(existing.get("is_user_edited", 0)) if existing else 0,
+                    "id": existing["id"] if existing else str(uuid.uuid4()),
+                }
+                continue
+            current_entry = merged[key]
+            current_entry["paragraph_ids"] = sorted(
+                {*(current_entry["paragraph_ids"]), *item.get("paragraph_ids", [])}
+            )
+            if not current_entry["explanation"] and item.get("explanation"):
+                current_entry["explanation"] = item["explanation"].strip()
+
+    for key, existing in existing_by_key.items():
+        if int(existing.get("is_locked", 0)) and key not in merged:
+            merged[key] = {
+                "term": existing["term"].strip(),
+                "translation": existing["translation"].strip(),
+                "explanation": (existing.get("explanation") or "").strip(),
+                "paragraph_ids": json.loads(existing.get("source_paragraph_ids") or "[]"),
+                "is_locked": 1,
+                "is_user_edited": int(existing.get("is_user_edited", 0)),
+                "id": existing["id"],
+            }
+
+    now = utc_now()
+    with get_connection() as conn:
+        conn.execute("DELETE FROM glossary_terms WHERE paper_id = ?", (paper_id,))
+        for entry in merged.values():
+            conn.execute(
+                """
+                INSERT INTO glossary_terms (
+                    id, paper_id, term, translation, explanation, is_locked, is_user_edited,
+                    source_paragraph_ids, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry["id"],
+                    paper_id,
+                    entry["term"],
+                    entry["translation"],
+                    entry["explanation"],
+                    int(entry["is_locked"]),
+                    int(entry["is_user_edited"]),
+                    json.dumps(entry["paragraph_ids"], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        conn.commit()
+    return len(merged)
+
+
+def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, Any]:
+    ensure_paper_exists(paper_id)
+    query = build_match_query(question)
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                p.id,
+                p.section_title,
+                p.page_number,
+                p.original_text,
+                p.translated_text,
+                bm25(paragraphs_fts) AS score
+            FROM paragraphs_fts
+            JOIN paragraphs p ON p.id = paragraphs_fts.paragraph_id
+            WHERE paragraphs_fts.paper_id = ? AND paragraphs_fts MATCH ?
+            ORDER BY score
+            LIMIT ?
+            """,
+            (paper_id, query, top_k),
+        ).fetchall()
+        if len(rows) < top_k:
+            fallback_rows = conn.execute(
+                "SELECT id, section_title, page_number, original_text, translated_text, 999.0 AS score FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC LIMIT ?",
+                (paper_id, top_k),
+            ).fetchall()
+            seen_ids = {row["id"] for row in rows}
+            merged_rows = list(rows)
+            for row in fallback_rows:
+                if row["id"] in seen_ids:
+                    continue
+                merged_rows.append(row)
+                if len(merged_rows) >= top_k:
+                    break
+            rows = merged_rows
+        glossary_terms = _locked_glossary_terms(conn, paper_id)
+
+    contexts = [
+        {
+            "id": row["id"],
+            "section_title": row["section_title"],
+            "page_number": row["page_number"],
+            "original_text": row["original_text"],
+            "translated_text": row["translated_text"],
+        }
+        for row in rows
+    ]
+    if not llm_client.is_configured():
+        return {
+            "answer": "DeepSeek 尚未配置，因此当前返回的是基于检索段落的本地回答。请结合下方原文上下文继续判断。",
+            "citations": [context["id"] for context in contexts],
+            "confidence": "low",
+            "answer_language": "zh-CN",
+            "contexts": contexts,
+        }
+
+    answer = llm_answer_question(question, contexts, glossary_terms=glossary_terms)
+    answer["contexts"] = contexts
+    return answer
+
+
+def review_translation(paragraph_id: str, user_translation: str) -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT original_text, translated_text, paper_id FROM paragraphs WHERE id = ?",
+            (paragraph_id,),
+        ).fetchone()
+        if not row:
+            raise PaperNotFoundError(paragraph_id)
+        glossary_terms = _locked_glossary_terms(conn, row["paper_id"])
+    result = llm_review_translation(
+        source_text=row["original_text"],
+        reference_translation=row["translated_text"],
+        user_translation=user_translation,
+        glossary_terms=glossary_terms,
+    )
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO translation_reviews (id, paragraph_id, user_translation, review_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                paragraph_id,
+                user_translation,
+                json.dumps(result, ensure_ascii=False),
+                utc_now(),
+            ),
+        )
+        conn.commit()
+    return result
+
+
+async def save_audio_upload(filename: str, content: bytes) -> Path:
+    suffix = Path(filename or "practice.webm").suffix or ".webm"
+    stored_path = settings.audio_dir / f"{uuid.uuid4()}{suffix}"
+    stored_path.write_bytes(content)
+    return stored_path
+
+
+def run_speech_practice(paragraph_id: str, audio_path: Path) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT original_text FROM paragraphs WHERE id = ?",
+            (paragraph_id,),
+        ).fetchone()
+        if not row:
+            raise PaperNotFoundError(paragraph_id)
+    report = speech_service.analyze(audio_path, row["original_text"])
+    payload = {
+        "transcript": report.transcript,
+        "mode": report.mode,
+        "accuracy_score": report.accuracy_score,
+        "wer": report.wer,
+        "missing_words": report.missing_words,
+        "extra_words": report.extra_words,
+        "substitutions": report.substitutions,
+        "feedback": report.feedback,
+    }
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO speech_practice_results (id, paragraph_id, audio_path, transcript, report_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                paragraph_id,
+                str(audio_path),
+                report.transcript,
+                json.dumps(payload, ensure_ascii=False),
+                utc_now(),
+            ),
+        )
+        conn.commit()
+    return payload
+
+
+def get_capabilities() -> dict[str, Any]:
+    return {
+        "deepseek_configured": llm_client.is_configured(),
+        **speech_service.capabilities(),
+    }
