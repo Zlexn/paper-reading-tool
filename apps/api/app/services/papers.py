@@ -43,6 +43,10 @@ class LlmUnavailableError(RuntimeError):
     pass
 
 
+def _normalize_term_key(term: str) -> str:
+    return term.strip().lower()
+
+
 def _paper_glossary_payload(row: Any) -> dict[str, Any]:
     return {
         **dict(row),
@@ -164,6 +168,17 @@ def list_global_glossary_terms() -> list[dict[str, Any]]:
             "SELECT * FROM global_glossary_terms ORDER BY term COLLATE NOCASE ASC"
         ).fetchall()
     return [_global_glossary_payload(row) for row in rows]
+
+
+def get_global_glossary_term(global_term_id: str) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM global_glossary_terms WHERE id = ?",
+            (global_term_id,),
+        ).fetchone()
+    if not row:
+        raise GlobalGlossaryTermNotFoundError(global_term_id)
+    return _global_glossary_payload(row)
 
 
 def _rebuild_paragraphs_fts(conn, paper_id: str) -> None:
@@ -362,6 +377,57 @@ def update_glossary_term(
     return _paper_glossary_payload(updated)
 
 
+def update_global_glossary_term(
+    global_term_id: str,
+    translation: str,
+    explanation: str,
+) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM global_glossary_terms WHERE id = ?",
+            (global_term_id,),
+        ).fetchone()
+        if not row:
+            raise GlobalGlossaryTermNotFoundError(global_term_id)
+        now = utc_now()
+        conn.execute(
+            """
+            UPDATE global_glossary_terms
+            SET translation = ?, explanation = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (translation.strip(), explanation.strip(), now, global_term_id),
+        )
+        conn.commit()
+        updated = conn.execute(
+            "SELECT * FROM global_glossary_terms WHERE id = ?",
+            (global_term_id,),
+        ).fetchone()
+    return _global_glossary_payload(updated)
+
+
+def delete_global_glossary_term(global_term_id: str) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM global_glossary_terms WHERE id = ?",
+            (global_term_id,),
+        ).fetchone()
+        if not row:
+            raise GlobalGlossaryTermNotFoundError(global_term_id)
+        payload = _global_glossary_payload(row)
+        conn.execute(
+            "DELETE FROM global_glossary_terms WHERE id = ?",
+            (global_term_id,),
+        )
+        conn.commit()
+    return {
+        "deleted": True,
+        "global_term_id": global_term_id,
+        "term": payload["term"],
+        "global_library_count": len(list_global_glossary_terms()),
+    }
+
+
 def export_paper_glossary(paper_id: str) -> dict[str, Any]:
     ensure_paper_exists(paper_id)
     with get_connection() as conn:
@@ -450,6 +516,72 @@ def export_locked_terms_to_global_library(paper_id: str) -> dict[str, Any]:
     }
 
 
+def preview_apply_global_glossary_to_paper(paper_id: str, force: bool = False) -> dict[str, Any]:
+    ensure_paper_exists(paper_id)
+    with get_connection() as conn:
+        global_rows = conn.execute(
+            "SELECT * FROM global_glossary_terms ORDER BY term COLLATE NOCASE ASC"
+        ).fetchall()
+        paper_rows = conn.execute(
+            "SELECT * FROM glossary_terms WHERE paper_id = ?",
+            (paper_id,),
+        ).fetchall()
+
+    paper_terms_by_key = {
+        _normalize_term_key(row["term"]): _paper_glossary_payload(row)
+        for row in paper_rows
+    }
+
+    results: list[dict[str, Any]] = []
+    to_insert_count = 0
+    to_update_count = 0
+    to_force_update_count = 0
+    skipped_count = 0
+
+    for row in global_rows:
+        global_term = _global_glossary_payload(row)
+        existing = paper_terms_by_key.get(_normalize_term_key(global_term["term"]))
+        if not existing:
+            action = "insert"
+            reason = "missing_in_paper"
+            to_insert_count += 1
+        elif existing["is_locked"] and not force:
+            action = "skip"
+            reason = "paper_locked_term_exists"
+            skipped_count += 1
+        elif existing["is_locked"] and force:
+            action = "force_update"
+            reason = "paper_locked_term_will_be_overwritten"
+            to_force_update_count += 1
+        else:
+            action = "update"
+            reason = "paper_term_will_be_updated"
+            to_update_count += 1
+
+        results.append(
+            {
+                "global_term_id": global_term["id"],
+                "term": global_term["term"],
+                "translation": global_term["translation"],
+                "explanation": global_term["explanation"],
+                "action": action,
+                "reason": reason,
+                "existing_term": existing,
+            }
+        )
+
+    return {
+        "paper_id": paper_id,
+        "force": force,
+        "global_library_count": len(results),
+        "to_insert_count": to_insert_count,
+        "to_update_count": to_update_count,
+        "to_force_update_count": to_force_update_count,
+        "skipped_count": skipped_count,
+        "results": results,
+    }
+
+
 def import_global_term_to_paper(paper_id: str, global_term_id: str, force: bool = False) -> dict[str, Any]:
     ensure_paper_exists(paper_id)
     now = utc_now()
@@ -521,15 +653,11 @@ def import_global_term_to_paper(paper_id: str, global_term_id: str, force: bool 
 
 
 def apply_global_glossary_to_paper(paper_id: str, force: bool = False) -> dict[str, Any]:
-    ensure_paper_exists(paper_id)
-    with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT id FROM global_glossary_terms ORDER BY term COLLATE NOCASE ASC"
-        ).fetchall()
+    preview = preview_apply_global_glossary_to_paper(paper_id, force=force)
     imported_count = 0
     skipped_count = 0
-    for row in rows:
-        result = import_global_term_to_paper(paper_id, row["id"], force=force)
+    for item in preview["results"]:
+        result = import_global_term_to_paper(paper_id, item["global_term_id"], force=force)
         if result["imported"]:
             imported_count += 1
         else:
@@ -539,7 +667,8 @@ def apply_global_glossary_to_paper(paper_id: str, force: bool = False) -> dict[s
         "force": force,
         "imported_count": imported_count,
         "skipped_count": skipped_count,
-        "global_library_count": len(list_global_glossary_terms()),
+        "global_library_count": preview["global_library_count"],
+        "preview": preview,
     }
 
 

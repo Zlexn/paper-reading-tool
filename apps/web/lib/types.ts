@@ -67,6 +67,15 @@ export type GlobalGlossaryTerm = {
   updated_at: string;
 };
 
+export type UpdatedGlobalGlossaryTerm = GlobalGlossaryTerm;
+
+export type DeletedGlobalGlossaryTermResult = {
+  deleted: boolean;
+  global_term_id: string;
+  term: string;
+  global_library_count: number;
+};
+
 export type PaperGlossaryExport = {
   paper_id: string;
   paper_title: string;
@@ -85,6 +94,7 @@ export type ApplyGlobalGlossaryResult = {
   imported_count: number;
   skipped_count: number;
   global_library_count: number;
+  preview: ApplyGlobalGlossaryPreviewResult;
 };
 
 export type ImportGlobalGlossaryResult = {
@@ -93,6 +103,27 @@ export type ImportGlobalGlossaryResult = {
   imported: boolean;
   skipped_reason: string | null;
   term: GlossaryTerm;
+};
+
+export type ApplyGlobalGlossaryPreviewItem = {
+  global_term_id: string;
+  term: string;
+  translation: string;
+  explanation: string;
+  action: "insert" | "update" | "force_update" | "skip";
+  reason: string;
+  existing_term: GlossaryTerm | null;
+};
+
+export type ApplyGlobalGlossaryPreviewResult = {
+  paper_id: string;
+  force: boolean;
+  global_library_count: number;
+  to_insert_count: number;
+  to_update_count: number;
+  to_force_update_count: number;
+  skipped_count: number;
+  results: ApplyGlobalGlossaryPreviewItem[];
 };
 
 export type PaperDetail = {

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.db import init_db
 from app.services.papers import (
+    delete_global_glossary_term,
     GlobalGlossaryTermNotFoundError,
     GlossaryTermNotFoundError,
     LlmUnavailableError,
@@ -21,9 +22,11 @@ from app.services.papers import (
     export_paper_glossary,
     get_capabilities,
     get_paper_detail,
+    get_global_glossary_term,
     import_global_term_to_paper,
     list_global_glossary_terms,
     list_papers,
+    preview_apply_global_glossary_to_paper,
     process_paper_ingestion,
     review_translation,
     run_speech_practice,
@@ -31,6 +34,7 @@ from app.services.papers import (
     save_upload_to_storage,
     translate_paper,
     translate_paragraph,
+    update_global_glossary_term,
     update_glossary_term,
 )
 from app.services.speech import SpeechAdapterError
@@ -61,6 +65,11 @@ class UpdateGlossaryTermRequest(BaseModel):
 
 class ApplyGlobalGlossaryRequest(BaseModel):
     force: bool = False
+
+
+class UpdateGlobalGlossaryTermRequest(BaseModel):
+    translation: str
+    explanation: str = ""
 
 
 app = FastAPI(title=settings.app_name)
@@ -156,6 +165,34 @@ async def global_glossary() -> list[dict]:
     return list_global_glossary_terms()
 
 
+@app.get("/global-glossary/{global_term_id}")
+async def global_glossary_term(global_term_id: str) -> dict:
+    try:
+        return get_global_glossary_term(global_term_id)
+    except GlobalGlossaryTermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Global glossary term not found") from exc
+
+
+@app.patch("/global-glossary/{global_term_id}")
+async def patch_global_glossary_term(global_term_id: str, request: UpdateGlobalGlossaryTermRequest) -> dict:
+    try:
+        return update_global_glossary_term(
+            global_term_id=global_term_id,
+            translation=request.translation,
+            explanation=request.explanation,
+        )
+    except GlobalGlossaryTermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Global glossary term not found") from exc
+
+
+@app.delete("/global-glossary/{global_term_id}")
+async def remove_global_glossary_term(global_term_id: str) -> dict:
+    try:
+        return delete_global_glossary_term(global_term_id)
+    except GlobalGlossaryTermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Global glossary term not found") from exc
+
+
 @app.get("/papers/{paper_id}/glossary/export")
 async def paper_glossary_export(paper_id: str) -> dict:
     try:
@@ -180,6 +217,14 @@ async def import_one_global_term(paper_id: str, global_term_id: str, request: Ap
         raise HTTPException(status_code=404, detail="Paper not found") from exc
     except GlobalGlossaryTermNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Global glossary term not found") from exc
+
+
+@app.post("/papers/{paper_id}/glossary/apply-library/preview")
+async def preview_apply_global_library(paper_id: str, request: ApplyGlobalGlossaryRequest) -> dict:
+    try:
+        return preview_apply_global_glossary_to_paper(paper_id, force=request.force)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
 
 
 @app.post("/papers/{paper_id}/glossary/apply-library")

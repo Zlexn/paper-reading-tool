@@ -1,6 +1,8 @@
 import {
+  ApplyGlobalGlossaryPreviewResult,
   ApplyGlobalGlossaryResult,
   Capabilities,
+  DeletedGlobalGlossaryTermResult,
   GlobalGlossaryExportResult,
   GlobalGlossaryTerm,
   ImportGlobalGlossaryResult,
@@ -12,6 +14,7 @@ import {
   QaResponse,
   SpeechPracticeReport,
   TranslationReview,
+  UpdatedGlobalGlossaryTerm,
   UpdatedGlossaryTerm,
 } from "@/lib/types";
 
@@ -46,6 +49,15 @@ export const api = {
   papers: () => request<PaperSummary[]>("/papers"),
   paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),
   globalGlossary: () => request<GlobalGlossaryTerm[]>("/global-glossary"),
+  updateGlobalGlossaryTerm: (globalTermId: string, payload: { translation: string; explanation: string }) =>
+    request<UpdatedGlobalGlossaryTerm>(`/global-glossary/${globalTermId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteGlobalGlossaryTerm: (globalTermId: string) =>
+    request<DeletedGlobalGlossaryTermResult>(`/global-glossary/${globalTermId}`, {
+      method: "DELETE",
+    }),
   exportPaperGlossary: (paperId: string) => request<PaperGlossaryExport>(`/papers/${paperId}/glossary/export`),
   exportToGlobalLibrary: (paperId: string) =>
     request<GlobalGlossaryExportResult>(`/papers/${paperId}/glossary/export-to-library`, {
@@ -58,6 +70,11 @@ export const api = {
     }),
   applyGlobalGlossary: (paperId: string, force = false) =>
     request<ApplyGlobalGlossaryResult>(`/papers/${paperId}/glossary/apply-library`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  previewApplyGlobalGlossary: (paperId: string, force = false) =>
+    request<ApplyGlobalGlossaryPreviewResult>(`/papers/${paperId}/glossary/apply-library/preview`, {
       method: "POST",
       body: JSON.stringify({ force }),
     }),
