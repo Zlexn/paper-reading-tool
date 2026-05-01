@@ -10,7 +10,12 @@ from pathlib import Path
 from app.db import init_db
 from app.services.papers import (
     answer_question,
+    apply_global_glossary_to_paper,
+    export_locked_terms_to_global_library,
+    export_paper_glossary,
     get_paper_detail,
+    import_global_term_to_paper,
+    list_global_glossary_terms,
     update_glossary_term,
 )
 
@@ -96,6 +101,15 @@ def main() -> None:
         glossary_locked = updated["is_locked"]
         glossary_user_edited = updated["is_user_edited"]
 
+    export_result = export_locked_terms_to_global_library(paper_id)
+    paper_export = export_paper_glossary(paper_id)
+    global_library = list_global_glossary_terms()
+    imported_result = None
+    applied_result = None
+    if global_library:
+        imported_result = import_global_term_to_paper(paper_id, global_library[0]["id"], force=False)
+        applied_result = apply_global_glossary_to_paper(paper_id, force=False)
+
     detail_after = get_paper_detail(paper_id)
     persisted_term_translation = None
     persisted_term_locked = None
@@ -125,6 +139,11 @@ def main() -> None:
         "persisted_term_translation": persisted_term_translation,
         "persisted_term_locked": persisted_term_locked,
         "persisted_term_user_edited": persisted_term_user_edited,
+        "global_library_count": len(global_library),
+        "exported_to_global_count": export_result["exported_count"],
+        "paper_export_count": len(paper_export["terms"]),
+        "import_result": imported_result,
+        "apply_result": applied_result,
     }
 
     if checks["paper_translation_status"] != "pending":
@@ -146,6 +165,16 @@ def main() -> None:
             raise RuntimeError("Expected glossary term to remain locked")
         if not checks["persisted_term_user_edited"]:
             raise RuntimeError("Expected glossary term to be marked user edited")
+    if checks["global_library_count"] < 1:
+        raise RuntimeError("Expected at least one global glossary term after export")
+    if checks["exported_to_global_count"] < 1:
+        raise RuntimeError("Expected at least one exported locked term")
+    if checks["paper_export_count"] != checks["glossary_count"]:
+        raise RuntimeError("Expected paper glossary export to include every paper glossary term")
+    if imported_result and not imported_result["imported"] and imported_result["skipped_reason"] != "paper_locked_term_exists":
+        raise RuntimeError("Unexpected single-term import result")
+    if applied_result and applied_result["imported_count"] < 0:
+        raise RuntimeError("Global glossary apply result is invalid")
 
     print(json.dumps(checks, ensure_ascii=False, indent=2))
 

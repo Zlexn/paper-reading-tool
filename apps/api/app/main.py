@@ -9,14 +9,20 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.db import init_db
 from app.services.papers import (
+    GlobalGlossaryTermNotFoundError,
     GlossaryTermNotFoundError,
     LlmUnavailableError,
     PaperNotFoundError,
+    apply_global_glossary_to_paper,
     answer_question,
     copy_registered_file,
     create_pending_paper,
+    export_locked_terms_to_global_library,
+    export_paper_glossary,
     get_capabilities,
     get_paper_detail,
+    import_global_term_to_paper,
+    list_global_glossary_terms,
     list_papers,
     process_paper_ingestion,
     review_translation,
@@ -51,6 +57,10 @@ class UpdateGlossaryTermRequest(BaseModel):
     translation: str
     explanation: str = ""
     is_locked: bool = True
+
+
+class ApplyGlobalGlossaryRequest(BaseModel):
+    force: bool = False
 
 
 app = FastAPI(title=settings.app_name)
@@ -137,6 +147,45 @@ async def register_paper(request: RegisterPaperRequest, background_tasks: Backgr
 async def paper_detail(paper_id: str) -> dict:
     try:
         return get_paper_detail(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.get("/global-glossary")
+async def global_glossary() -> list[dict]:
+    return list_global_glossary_terms()
+
+
+@app.get("/papers/{paper_id}/glossary/export")
+async def paper_glossary_export(paper_id: str) -> dict:
+    try:
+        return export_paper_glossary(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.post("/papers/{paper_id}/glossary/export-to-library")
+async def export_to_global_library(paper_id: str) -> dict:
+    try:
+        return export_locked_terms_to_global_library(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.post("/papers/{paper_id}/glossary/import/{global_term_id}")
+async def import_one_global_term(paper_id: str, global_term_id: str, request: ApplyGlobalGlossaryRequest) -> dict:
+    try:
+        return import_global_term_to_paper(paper_id, global_term_id, force=request.force)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+    except GlobalGlossaryTermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Global glossary term not found") from exc
+
+
+@app.post("/papers/{paper_id}/glossary/apply-library")
+async def apply_global_library(paper_id: str, request: ApplyGlobalGlossaryRequest) -> dict:
+    try:
+        return apply_global_glossary_to_paper(paper_id, force=request.force)
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paper not found") from exc
 

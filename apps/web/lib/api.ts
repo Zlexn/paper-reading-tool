@@ -1,6 +1,11 @@
 import {
+  ApplyGlobalGlossaryResult,
   Capabilities,
+  GlobalGlossaryExportResult,
+  GlobalGlossaryTerm,
+  ImportGlobalGlossaryResult,
   PaperDetail,
+  PaperGlossaryExport,
   PaperSummary,
   PaperTranslationResponse,
   ParagraphTranslationResponse,
@@ -40,6 +45,22 @@ export const api = {
   capabilities: () => request<Capabilities>("/capabilities"),
   papers: () => request<PaperSummary[]>("/papers"),
   paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),
+  globalGlossary: () => request<GlobalGlossaryTerm[]>("/global-glossary"),
+  exportPaperGlossary: (paperId: string) => request<PaperGlossaryExport>(`/papers/${paperId}/glossary/export`),
+  exportToGlobalLibrary: (paperId: string) =>
+    request<GlobalGlossaryExportResult>(`/papers/${paperId}/glossary/export-to-library`, {
+      method: "POST",
+    }),
+  importGlobalTerm: (paperId: string, globalTermId: string, force = false) =>
+    request<ImportGlobalGlossaryResult>(`/papers/${paperId}/glossary/import/${globalTermId}`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  applyGlobalGlossary: (paperId: string, force = false) =>
+    request<ApplyGlobalGlossaryResult>(`/papers/${paperId}/glossary/apply-library`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
   uploadPaper: (formData: FormData) =>
     request<{ paper_id: string; status: string }>("/papers/upload", {
       method: "POST",

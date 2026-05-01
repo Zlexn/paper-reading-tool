@@ -5,6 +5,7 @@ import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 're
 import { api } from '@/lib/api';
 import {
   Capabilities,
+  GlobalGlossaryTerm,
   GlossaryTerm,
   PaperDetail,
   PaperSummary,
@@ -59,6 +60,7 @@ export function AppShell() {
   const [speechFile, setSpeechFile] = useState<File | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [editingGlossary, setEditingGlossary] = useState<Record<string, { translation: string; explanation: string; is_locked: boolean }>>({});
+  const [globalGlossary, setGlobalGlossary] = useState<GlobalGlossaryTerm[]>([]);
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -113,8 +115,9 @@ export function AppShell() {
   useEffect(() => {
     void (async () => {
       try {
-        const [caps] = await Promise.all([api.capabilities(), loadPapers()]);
+        const [caps, glossary] = await Promise.all([api.capabilities(), api.globalGlossary(), loadPapers()]);
         setCapabilities(caps);
+        setGlobalGlossary(glossary);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load the application');
       }
@@ -311,6 +314,47 @@ export function AppShell() {
         ...patch,
       },
     }));
+  }
+
+  async function refreshGlobalGlossary() {
+    const glossary = await api.globalGlossary();
+    setGlobalGlossary(glossary);
+  }
+
+  async function handleExportLockedGlossary() {
+    if (!paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.exportToGlobalLibrary(paperDetail.id);
+      await refreshGlobalGlossary();
+      setNotice(`已从当前论文导出 ${result.exported_count} 个锁定术语到全局术语库。`);
+    });
+  }
+
+  async function handleImportGlobalTerm(globalTermId: string, force = false) {
+    if (!paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.importGlobalTerm(paperDetail.id, globalTermId, force);
+      await loadPaperDetail(paperDetail.id);
+      const message = result.imported
+        ? `已导入术语“${result.term.term}”。`
+        : `跳过术语“${result.term.term}”，原因：${result.skipped_reason}`;
+      setNotice(message);
+    });
+  }
+
+  async function handleApplyGlobalGlossary(force = false) {
+    if (!paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.applyGlobalGlossary(paperDetail.id, force);
+      await loadPaperDetail(paperDetail.id);
+      setNotice(`已应用全局术语库：导入 ${result.imported_count} 项，跳过 ${result.skipped_count} 项。`);
+    });
   }
 
   async function startRecording() {
@@ -522,6 +566,17 @@ export function AppShell() {
             <h2>Glossary</h2>
             <span>{paperDetail?.glossary.length ?? 0} 项</span>
           </div>
+          <div className="inline-actions">
+            <button type="button" className="ghost" onClick={() => void handleExportLockedGlossary()} disabled={loading || !paperDetail}>
+              导出锁定术语
+            </button>
+            <button type="button" className="ghost" onClick={() => void handleApplyGlobalGlossary(false)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
+              应用全局术语库
+            </button>
+            <button type="button" className="ghost" onClick={() => void handleApplyGlobalGlossary(true)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
+              强制覆盖导入
+            </button>
+          </div>
           <div className="glossary-list">
             {paperDetail?.glossary.map((term) => {
               const draft = editingGlossary[term.id] ?? {
@@ -560,6 +615,30 @@ export function AppShell() {
               );
             })}
             {!paperDetail?.glossary.length ? <p className="empty-hint">完成部分翻译后，这里会出现术语表。</p> : null}
+          </div>
+
+          <div className="panel-header">
+            <h2>Global Library</h2>
+            <span>{globalGlossary.length} 项</span>
+          </div>
+          <div className="glossary-list">
+            {globalGlossary.map((term) => (
+              <article key={term.id} className="glossary-card">
+                <strong>{term.term}</strong>
+                <p>{term.translation}</p>
+                <small>{term.explanation || '无额外说明。'}</small>
+                <p className="muted">来源论文 {term.source_paper_ids.length} 篇 · 来源术语 {term.source_term_ids.length} 项</p>
+                <div className="inline-actions">
+                  <button type="button" className="ghost" onClick={() => void handleImportGlobalTerm(term.id, false)} disabled={loading || !paperDetail}>
+                    导入到当前论文
+                  </button>
+                  <button type="button" className="ghost" onClick={() => void handleImportGlobalTerm(term.id, true)} disabled={loading || !paperDetail}>
+                    强制覆盖导入
+                  </button>
+                </div>
+              </article>
+            ))}
+            {globalGlossary.length === 0 ? <p className="empty-hint">全局术语库当前为空，可先从某篇论文导出锁定术语。</p> : null}
           </div>
         </aside>
       </section>

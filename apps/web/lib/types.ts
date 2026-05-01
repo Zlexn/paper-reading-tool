@@ -56,6 +56,45 @@ export type GlossaryTerm = {
   updated_at: string;
 };
 
+export type GlobalGlossaryTerm = {
+  id: string;
+  term: string;
+  translation: string;
+  explanation: string;
+  source_term_ids: string[];
+  source_paper_ids: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaperGlossaryExport = {
+  paper_id: string;
+  paper_title: string;
+  terms: GlossaryTerm[];
+};
+
+export type GlobalGlossaryExportResult = {
+  paper_id: string;
+  exported_count: number;
+  global_library_count: number;
+};
+
+export type ApplyGlobalGlossaryResult = {
+  paper_id: string;
+  force: boolean;
+  imported_count: number;
+  skipped_count: number;
+  global_library_count: number;
+};
+
+export type ImportGlobalGlossaryResult = {
+  paper_id: string;
+  global_term_id: string;
+  imported: boolean;
+  skipped_reason: string | null;
+  term: GlossaryTerm;
+};
+
 export type PaperDetail = {
   id: string;
   title: string;
