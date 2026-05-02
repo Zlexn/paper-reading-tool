@@ -9,10 +9,10 @@ import {
   Capabilities,
   GlobalGlossaryTerm,
   GlossaryTerm,
+  PaperAssistantIntent,
+  PaperAssistantResponse,
   PaperDetail,
   PaperSummary,
-  QaResponse,
-  RelatedPaperSearchResponse,
   SelectedTextExplainResponse,
   SelectedTextReviewResponse,
   SelectedTextSpeechPracticeReport,
@@ -31,7 +31,7 @@ type SelectionAction = 'translate' | 'explain' | 'review' | 'speech';
 type SelectionMode = 'actions' | SelectionAction | null;
 type DragTarget = 'actions' | 'result';
 type PopoverAnchor = { x: number; y: number; width: number; height: number };
-type PopoverOffset = { x: number; y: number };
+type FloatingPosition = { left: number; top: number };
 
 function formatTime(value: string): string {
   if (!value) {
@@ -76,6 +76,22 @@ function actionLabel(action: SelectionAction): string {
   return '朗读训练';
 }
 
+function severityLabel(severity?: string): string {
+  if (severity === 'high') return '高优先级';
+  if (severity === 'medium') return '中优先级';
+  if (severity === 'low') return '低优先级';
+  return '需关注';
+}
+
+function assistantIntentLabel(intent: PaperAssistantIntent): string {
+  if (intent === 'paper_summary') return '总结';
+  if (intent === 'method_explanation') return '方法解释';
+  if (intent === 'contributions_limitations') return '贡献与不足';
+  if (intent === 'references_lookup') return '参考文献';
+  if (intent === 'related_papers') return '相似论文';
+  return '论文问答';
+}
+
 function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
   if (!rect || typeof window === 'undefined') {
     return null;
@@ -90,13 +106,14 @@ function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
 }
 
 const THEME_STORAGE_KEY = 'paper-tool-theme';
-const VIEWPORT_MARGIN = 14;
-const RELATED_PAPER_QUESTION_PATTERN =
-  /相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关(的)?文献|还有哪些论文|相关研究|related papers?|similar papers?|related work|similar work|literature/i;
-
-function isRelatedPaperQuestion(question: string): boolean {
-  return RELATED_PAPER_QUESTION_PATTERN.test(question);
-}
+const VIEWPORT_MARGIN = 8;
+const QA_QUICK_ACTIONS: Array<{ label: string; question: string; intent: PaperAssistantIntent }> = [
+  { label: '总结全文', question: '总结这篇论文', intent: 'paper_summary' },
+  { label: '解释方法', question: '这篇论文的方法是什么？请解释模型结构和流程。', intent: 'method_explanation' },
+  { label: '贡献与不足', question: '这篇论文的贡献和不足是什么？', intent: 'contributions_limitations' },
+  { label: '参考文献/下载链接', question: '找到文中参考文献并提供下载链接', intent: 'references_lookup' },
+  { label: '相似论文', question: '这个论文相似的论文还有哪些？', intent: 'related_papers' },
+];
 
 function dragPoint(event: ReactPointerEvent<HTMLElement>): { x: number; y: number } {
   return { x: event.clientX, y: event.clientY };
@@ -109,41 +126,41 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function popoverPlacementStyle(
+function isDragBlockedTarget(element: Element | null): boolean {
+  return Boolean(element?.closest('input, textarea, button, select, a, [contenteditable="true"]'));
+}
+
+function defaultFloatingPosition(
   anchor: PopoverAnchor | null,
-  offset: PopoverOffset,
   preferredWidth: number,
   preferredHeight: number,
   placement: 'above' | 'below' = 'below'
-): { left: string; top: string } | undefined {
+): FloatingPosition | null {
   if (!anchor || typeof window === 'undefined') {
-    return undefined;
+    return null;
   }
   const width = Math.min(preferredWidth, window.innerWidth - VIEWPORT_MARGIN * 2);
   const height = Math.min(preferredHeight, window.innerHeight - VIEWPORT_MARGIN * 2);
-  const left = clampNumber(anchor.x - width / 2 + offset.x, VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
+  const left = clampNumber(anchor.x - width / 2, VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
   const aboveTop = anchor.y - height - 10;
   const belowTop = anchor.y + anchor.height + 10;
   const naturalTop = placement === 'above' && aboveTop >= VIEWPORT_MARGIN ? aboveTop : belowTop;
-  const top = clampNumber(naturalTop + offset.y, VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
+  const top = clampNumber(naturalTop, VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
+  return { left, top };
+}
+
+function clampFloatingPosition(position: FloatingPosition, size: { width: number; height: number }): FloatingPosition {
+  if (typeof window === 'undefined') {
+    return position;
+  }
   return {
-    left: `${left}px`,
-    top: `${top}px`,
+    left: clampNumber(position.left, VIEWPORT_MARGIN, window.innerWidth - size.width - VIEWPORT_MARGIN),
+    top: clampNumber(position.top, VIEWPORT_MARGIN, window.innerHeight - size.height - VIEWPORT_MARGIN),
   };
 }
 
-function clampPopoverOffset(anchor: PopoverAnchor | null, offset: PopoverOffset): PopoverOffset {
-  if (!anchor || typeof window === 'undefined') {
-    return offset;
-  }
-  const minX = VIEWPORT_MARGIN - anchor.x;
-  const maxX = window.innerWidth - VIEWPORT_MARGIN - anchor.x;
-  const minY = VIEWPORT_MARGIN - anchor.y;
-  const maxY = window.innerHeight - VIEWPORT_MARGIN - anchor.y;
-  return {
-    x: Math.min(Math.max(offset.x, minX), maxX),
-    y: Math.min(Math.max(offset.y, minY), maxY),
-  };
+function floatingStyle(position: FloatingPosition | null): { left: string; top: string } | undefined {
+  return position ? { left: `${position.left}px`, top: `${position.top}px` } : undefined;
 }
 
 export function AppShell() {
@@ -155,17 +172,17 @@ export function AppShell() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [qaQuestion, setQaQuestion] = useState('请用中文概括这篇论文的方法部分。');
   const [qaPreferSelection, setQaPreferSelection] = useState(false);
-  const [qaResult, setQaResult] = useState<QaResponse | null>(null);
-  const [relatedPaperResult, setRelatedPaperResult] = useState<RelatedPaperSearchResponse | null>(null);
+  const [assistantResult, setAssistantResult] = useState<PaperAssistantResponse | null>(null);
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectionAnchor, setSelectionAnchor] = useState<PopoverAnchor | null>(null);
-  const [selectionPopoverOffset, setSelectionPopoverOffset] = useState({ x: 0, y: 0 });
-  const [resultPopoverOffset, setResultPopoverOffset] = useState({ x: 0, y: 0 });
+  const [selectionPopoverPosition, setSelectionPopoverPosition] = useState<FloatingPosition | null>(null);
+  const [resultPopoverPosition, setResultPopoverPosition] = useState<FloatingPosition | null>(null);
   const [dragState, setDragState] = useState<{
     target: DragTarget;
     pointerId: number;
     startPointer: { x: number; y: number };
-    startOffset: { x: number; y: number };
+    startPosition: FloatingPosition;
+    panelSize: { width: number; height: number };
   } | null>(null);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(null);
   const [selectionError, setSelectionError] = useState('');
@@ -193,6 +210,8 @@ export function AppShell() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const selectionPopoverRef = useRef<HTMLDivElement | null>(null);
+  const resultPopoverRef = useRef<HTMLElement | null>(null);
 
   const recordingSupported =
     typeof window !== 'undefined' &&
@@ -217,10 +236,8 @@ export function AppShell() {
     return Boolean(paperDetail?.stored_pdf_path && paperDetail.stored_pdf_path !== 'pending');
   }, [paperDetail]);
 
-  const popoverStyle = popoverPlacementStyle(selectionAnchor, selectionPopoverOffset, 430, 52, 'above');
-
-  const preferredResultHeight = typeof window === 'undefined' ? 680 : Math.min(680, window.innerHeight * 0.78);
-  const resultPopoverStyle = popoverPlacementStyle(selectionAnchor, resultPopoverOffset, 560, preferredResultHeight, 'below');
+  const popoverStyle = floatingStyle(selectionPopoverPosition);
+  const resultPopoverStyle = floatingStyle(resultPopoverPosition);
 
   function applyGlobalGlossaryState(glossary: GlobalGlossaryTerm[]) {
     setGlobalGlossary(glossary);
@@ -247,8 +264,7 @@ export function AppShell() {
   async function loadPaperDetail(paperId: string) {
     const detail = await api.paperDetail(paperId);
     setPaperDetail(detail);
-    setQaResult(null);
-    setRelatedPaperResult(null);
+    setAssistantResult(null);
     setApplyPreview(null);
     setEditingGlossary((previous) => {
       const nextState: Record<string, { translation: string; explanation: string; is_locked: boolean }> = {};
@@ -276,6 +292,9 @@ export function AppShell() {
   function closeSelectionUi() {
     setSelectedText('');
     setSelectionAnchor(null);
+    setSelectionPopoverPosition(null);
+    setResultPopoverPosition(null);
+    setDragState(null);
     setSelectionMode(null);
     resetSelectionResults();
   }
@@ -285,10 +304,13 @@ export function AppShell() {
       closeSelectionUi();
       return;
     }
+    const nextAnchor = selectionPoint(rect);
     setSelectedText(text.trim());
-    setSelectionAnchor(selectionPoint(rect));
-    setSelectionPopoverOffset({ x: 0, y: 0 });
-    setResultPopoverOffset({ x: 0, y: 0 });
+    setSelectionAnchor(nextAnchor);
+    setSelectionPopoverPosition(defaultFloatingPosition(nextAnchor, 430, 52, 'above'));
+    const preferredResultHeight = typeof window === 'undefined' ? 680 : Math.min(680, window.innerHeight * 0.78);
+    setResultPopoverPosition(defaultFloatingPosition(nextAnchor, 560, preferredResultHeight, 'below'));
+    setDragState(null);
     setSelectionMode('actions');
     resetSelectionResults();
   }, []);
@@ -297,7 +319,29 @@ export function AppShell() {
     if (selectionMode === 'actions') {
       setSelectionMode(null);
     }
-  }, [selectionMode]);
+    if (dragState) {
+      setDragState(null);
+    }
+  }, [dragState, selectionMode]);
+
+  useEffect(() => {
+    function handleResize() {
+      const actionsRect = selectionPopoverRef.current?.getBoundingClientRect();
+      const resultRect = resultPopoverRef.current?.getBoundingClientRect();
+      if (actionsRect) {
+        setSelectionPopoverPosition((position) =>
+          position ? clampFloatingPosition(position, { width: actionsRect.width, height: actionsRect.height }) : position
+        );
+      }
+      if (resultRect) {
+        setResultPopoverPosition((position) =>
+          position ? clampFloatingPosition(position, { width: resultRect.width, height: resultRect.height }) : position
+        );
+      }
+    }
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   useEffect(() => {
     const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -410,17 +454,23 @@ export function AppShell() {
       return;
     }
     const targetElement = event.target instanceof Element ? event.target : null;
-    if (targetElement?.closest('input, textarea, button, select, a, [contenteditable="true"]')) {
+    if (isDragBlockedTarget(targetElement)) {
+      return;
+    }
+    const panel = target === 'actions' ? selectionPopoverRef.current : resultPopoverRef.current;
+    const rect = panel?.getBoundingClientRect();
+    if (!rect) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    panel?.setPointerCapture?.(event.pointerId);
     setDragState({
       target,
       pointerId: event.pointerId,
       startPointer: dragPoint(event),
-      startOffset: target === 'actions' ? selectionPopoverOffset : resultPopoverOffset,
+      startPosition: { left: rect.left, top: rect.top },
+      panelSize: { width: rect.width, height: rect.height },
     });
   }
 
@@ -428,15 +478,15 @@ export function AppShell() {
     if (!dragState || dragState.pointerId !== pointerId) {
       return false;
     }
-    const nextOffset = {
-      x: dragState.startOffset.x + point.x - dragState.startPointer.x,
-      y: dragState.startOffset.y + point.y - dragState.startPointer.y,
+    const nextPosition = {
+      left: dragState.startPosition.left + point.x - dragState.startPointer.x,
+      top: dragState.startPosition.top + point.y - dragState.startPointer.y,
     };
     if (dragState.target === 'actions') {
-      setSelectionPopoverOffset(clampPopoverOffset(selectionAnchor, nextOffset));
+      setSelectionPopoverPosition(clampFloatingPosition(nextPosition, dragState.panelSize));
       return true;
     }
-    setResultPopoverOffset(clampPopoverOffset(selectionAnchor, nextOffset));
+    setResultPopoverPosition(clampFloatingPosition(nextPosition, dragState.panelSize));
     return true;
   }
 
@@ -454,7 +504,7 @@ export function AppShell() {
     }
     event.preventDefault();
     event.stopPropagation();
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     setDragState(null);
@@ -484,27 +534,7 @@ export function AppShell() {
       window.removeEventListener('pointerup', handlePointerStop);
       window.removeEventListener('pointercancel', handlePointerStop);
     };
-  }, [dragState, selectionAnchor]);
-
-  async function handleRelatedPapersSearch(customQuery?: string) {
-    if (!paperDetail) {
-      return;
-    }
-    await runTask(async () => {
-      setQaResult(null);
-      setRelatedPaperResult(null);
-      const result = await api.relatedPapers(paperDetail.id, {
-        query: customQuery?.trim() || qaQuestion.trim() || '这个论文相似的论文还有哪些？',
-        limit: 8,
-      });
-      setQaResult(null);
-      setRelatedPaperResult(result);
-      const detail = result.ok
-        ? `已通过 ${result.source} 找到 ${result.papers.length} 条外部记录。`
-        : `相似论文检索不可用：${result.message}`;
-      setNotice(detail);
-    });
-  }
+  }, [dragState]);
 
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -554,28 +584,38 @@ export function AppShell() {
     });
   }
 
-  async function handleAskQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!paperDetail || !qaQuestion.trim()) {
+  async function submitAssistantQuestion(questionText: string, intent: PaperAssistantIntent | 'auto' = 'auto') {
+    if (!paperDetail) {
       return;
     }
-    if (isRelatedPaperQuestion(qaQuestion)) {
-      await handleRelatedPapersSearch(qaQuestion);
+    const trimmedQuestion = questionText.trim();
+    if (!trimmedQuestion) {
       return;
     }
     await runTask(async () => {
-      const question =
-        qaPreferSelection && selectedText
-          ? `请优先围绕以下当前选中文本回答：\n${selectedText}\n\n问题：${qaQuestion.trim()}`
-          : qaQuestion.trim();
-      const result = await api.qa(paperDetail.id, question);
-      setQaResult(result);
-      setRelatedPaperResult(null);
+      const result = await api.assistant(paperDetail.id, {
+        question: trimmedQuestion,
+        selected_text: qaPreferSelection && selectedText ? selectedText : '',
+        intent,
+      });
+      setAssistantResult(result);
       const detail = result.llm_step
         ? `耗时 ${formatDuration(result.llm_step.duration_seconds)}${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}`
-        : '本地检索回答';
-      setNotice(`已基于论文段落生成回答；${detail}。`);
+        : result.duration_seconds
+          ? `耗时 ${formatDuration(result.duration_seconds)}`
+          : '本地检索回答';
+      setNotice(`论文助手已处理：${assistantIntentLabel(result.intent)}；${detail}。`);
     });
+  }
+
+  async function handleAskQuestion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitAssistantQuestion(qaQuestion, 'auto');
+  }
+
+  async function handleQuickAssistant(question: string, intent: PaperAssistantIntent) {
+    setQaQuestion(question);
+    await submitAssistantQuestion(question, intent);
   }
 
   async function handleTranslateSelectedText() {
@@ -913,17 +953,30 @@ export function AppShell() {
           <div className="rail-content">
             <div className="rail-header">
               <div>
-                <h2>中文问答</h2>
-                <p>围绕当前论文</p>
+                <h2>论文助手</h2>
+                <p>总结、方法、贡献、参考文献</p>
               </div>
             </div>
 
             <form className="stack-form qa-form" onSubmit={handleAskQuestion}>
+              <div className="quick-action-row">
+                {QA_QUICK_ACTIONS.map((action) => (
+                  <button
+                    key={action.intent}
+                    type="button"
+                    className="ghost small-button"
+                    disabled={loading || !paperDetail}
+                    onClick={() => void handleQuickAssistant(action.question, action.intent)}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+              </div>
               <textarea
                 rows={4}
                 value={qaQuestion}
                 onChange={(event) => setQaQuestion(event.target.value)}
-                placeholder="请围绕当前论文提问，例如：方法部分第一步在做什么？"
+                placeholder="请围绕当前论文提问，例如：总结这篇论文、贡献和不足是什么、参考文献有哪些？"
               />
               <label className="checkbox-row">
                 <input
@@ -936,74 +989,92 @@ export function AppShell() {
               </label>
               <div className="inline-actions">
                 <button type="submit" disabled={loading || !paperDetail || !qaQuestion.trim()}>提问</button>
-                <button
-                  type="button"
-                  className="ghost"
-                  disabled={loading || !paperDetail}
-                  onClick={() => void handleRelatedPapersSearch('这个论文相似的论文还有哪些？')}
-                >
-                  查找相似论文
-                </button>
               </div>
             </form>
 
-            {qaResult ? (
+            {assistantResult ? (
               <div className="qa-answer">
                 <p className="result-score">
-                  置信度：{qaResult.confidence}
-                  {qaResult.llm_step ? ` · ${formatDuration(qaResult.llm_step.duration_seconds)}` : ' · 本地检索'}
+                  {assistantIntentLabel(assistantResult.intent)} · 置信度：{assistantResult.confidence}
+                  {assistantResult.llm_step ? ` · ${formatDuration(assistantResult.llm_step.duration_seconds)}` : ''}
+                  {assistantResult.duration_seconds ? ` · ${formatDuration(assistantResult.duration_seconds)}` : ''}
+                  {assistantResult.cached ? ' · 缓存' : ''}
                 </p>
-                <p>{qaResult.answer}</p>
-                <div className="citation-list">
-                  {qaResult.contexts.map((context) => (
-                    <article key={context.id} className="citation-card">
-                      <strong>{context.section_title} · p.{context.page_number}</strong>
-                      <p>{context.original_text}</p>
-                      {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
-                    </article>
-                  ))}
-                </div>
-              </div>
-            ) : relatedPaperResult ? (
-              <div className="qa-answer related-paper-results">
-                <p className="result-score">
-                  外部文献检索 · {relatedPaperResult.source}
-                  {relatedPaperResult.duration_seconds ? ` · ${formatDuration(relatedPaperResult.duration_seconds)}` : ''}
-                </p>
-                <p className="inline-meta">检索词：{relatedPaperResult.query}</p>
-                <p className="empty-hint">{relatedPaperResult.message}</p>
-                {relatedPaperResult.source_url ? <div className="inline-actions">
-                  <a href={relatedPaperResult.source_url} target="_blank" rel="noreferrer" className="text-link">
-                    打开外部检索
-                  </a>
-                </div> : null}
-                <div className="citation-list">
-                  {relatedPaperResult.papers.map((paper) => (
-                    <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
-                      <strong>{paper.title}</strong>
-                      <p className="muted">
-                        {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
-                      </p>
-                      <p>{paper.reason}</p>
-                      {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
-                      <div className="inline-actions">
-                        {paper.url ? (
-                          <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
-                            打开论文记录
-                          </a>
-                        ) : null}
-                        {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
-                        <span className="inline-meta">来源 {paper.source}</span>
-                      </div>
-                    </article>
-                  ))}
-                  {relatedPaperResult.papers.length === 0 ? (
-                    <p className="empty-hint">{relatedPaperResult.message || '没有找到足够可靠的外部相似论文结果。'}</p>
-                  ) : null}
-                </div>
+                <p>{assistantResult.answer}</p>
+                {assistantResult.message ? <p className="empty-hint">{assistantResult.message}</p> : null}
+
+                {assistantResult.references.length > 0 ? (
+                  <div className="citation-list">
+                    {assistantResult.references.map((reference, index) => (
+                      <article key={`${reference.doi || reference.arxiv_id || reference.raw}-${index}`} className="citation-card related-paper-card">
+                        <strong>{reference.title || reference.raw}</strong>
+                        <p className="muted">
+                          {[reference.year, reference.venue, reference.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                        </p>
+                        {reference.title ? <p>{reference.raw}</p> : null}
+                        <div className="inline-actions">
+                          {reference.open_access_url ? (
+                            <a href={reference.open_access_url} target="_blank" rel="noreferrer" className="text-link">
+                              打开公开 PDF
+                            </a>
+                          ) : null}
+                          {reference.url ? (
+                            <a href={reference.url} target="_blank" rel="noreferrer" className="text-link">
+                              打开论文记录
+                            </a>
+                          ) : null}
+                          {reference.doi ? <span className="inline-meta">DOI {reference.doi}</span> : null}
+                          {reference.arxiv_id ? <span className="inline-meta">arXiv {reference.arxiv_id}</span> : null}
+                          <span className="inline-meta">来源 {reference.source}</span>
+                        </div>
+                        {!reference.open_access_url && reference.message ? <p className="empty-hint">{reference.message}</p> : null}
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+
+                {assistantResult.related_papers.length > 0 ? (
+                  <div className="citation-list">
+                    {assistantResult.related_papers.map((paper) => (
+                      <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
+                        <strong>{paper.title}</strong>
+                        <p className="muted">
+                          {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                        </p>
+                        <p>{paper.reason}</p>
+                        {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
+                        <div className="inline-actions">
+                          {paper.url ? (
+                            <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
+                              打开论文记录
+                            </a>
+                          ) : null}
+                          {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
+                          <span className="inline-meta">来源 {paper.source}</span>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+
+                {assistantResult.evidence.length > 0 ? (
+                  <div className="citation-list">
+                    {assistantResult.evidence.map((context) => (
+                      <article key={context.id} className="citation-card">
+                        <strong>{context.section_title} · p.{context.page_number || '-'}</strong>
+                        <p>{context.original_text}</p>
+                        {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+
+                {assistantResult.references.length === 0 && assistantResult.related_papers.length === 0 && assistantResult.evidence.length === 0 ? (
+                  <p className="empty-hint">没有可展示的证据条目；系统没有补造外部论文或链接。</p>
+                ) : null}
               </div>
             ) : (
-              <p className="empty-hint">右侧保留中文问答；相似论文问题会走外部文献检索，不从当前 PDF 猜测。</p>
+              <p className="empty-hint">右侧现在是论文助手；参考文献、下载链接和相似论文只显示可核查来源。</p>
             )}
           </div>
         ) : (
@@ -1149,6 +1220,7 @@ export function AppShell() {
     return (
       <div
         className="selection-popover"
+        ref={selectionPopoverRef}
         data-ignore-pdf-selection="true"
         style={popoverStyle}
         onMouseDown={(event) => event.stopPropagation()}
@@ -1211,6 +1283,7 @@ export function AppShell() {
     return (
       <section
         className="selection-result-popover"
+        ref={resultPopoverRef}
         data-ignore-pdf-selection="true"
         style={resultPopoverStyle}
         onMouseDown={(event) => event.stopPropagation()}
@@ -1321,14 +1394,42 @@ export function AppShell() {
                 <p className="result-score">
                   {selectedTextReview.score} 分 · 准确度 {selectedTextReview.dimension_scores.accuracy} · 流畅度 {selectedTextReview.dimension_scores.fluency} · 术语 {selectedTextReview.dimension_scores.terminology}
                 </p>
-                <p>{selectedTextReview.explanation}</p>
-                <p><strong>修订译文：</strong>{selectedTextReview.corrected_translation}</p>
+                {selectedTextReview.explanation ? <p><strong>总体点评：</strong>{selectedTextReview.explanation}</p> : null}
+                {selectedTextReview.strengths.length > 0 ? (
+                  <div>
+                    <strong>优点：</strong>
+                    <ul className="key-point-list">
+                      {selectedTextReview.strengths.map((item, index) => (
+                        <li key={`${item}-${index}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {selectedTextReview.priority_improvements.length > 0 ? (
+                  <div>
+                    <strong>优先改进：</strong>
+                    <ul className="key-point-list">
+                      {selectedTextReview.priority_improvements.map((item, index) => (
+                        <li key={`${item}-${index}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {selectedTextReview.corrected_translation ? <p><strong>修订译文：</strong>{selectedTextReview.corrected_translation}</p> : null}
                 {selectedTextReview.error_analysis.length > 0 ? (
-                  <ul className="key-point-list">
-                    {selectedTextReview.error_analysis.map((item, index) => (
-                      <li key={`${item.issue}-${index}`}>{item.issue}：{item.advice}</li>
-                    ))}
-                  </ul>
+                  <div>
+                    <strong>主要问题：</strong>
+                    <ul className="key-point-list">
+                      {selectedTextReview.error_analysis.map((item, index) => (
+                        <li key={`${item.issue}-${index}`}>
+                          {severityLabel(item.severity)}：{item.issue}
+                          {item.source_fragment ? `；原文片段：${item.source_fragment}` : ''}
+                          {item.user_fragment ? `；你的译文：${item.user_fragment}` : ''}
+                          {item.advice ? `；建议：${item.advice}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : null}
               </div>
             ) : null}

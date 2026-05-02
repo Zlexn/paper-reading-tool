@@ -121,6 +121,30 @@ This verifies:
 - speech provider remains optional
 - grounded QA falls back to retrieval-only mode
 
+### Optional local speech scoring
+
+Speech scoring is local-first and optional. Recording works without it; analysis returns a Chinese unavailable message until local transcription is installed.
+
+Check current status:
+
+```bash
+./scripts/setup_speech_local.sh
+```
+
+Install the CPU-compatible local dependency into `.local/api_deps`:
+
+```bash
+./scripts/setup_speech_local.sh --install
+```
+
+Pre-download the small model only when you explicitly want the model cached locally:
+
+```bash
+./scripts/setup_speech_local.sh --install --download-small-model
+```
+
+The selected-text pronunciation UI uses real-time recording only and does not expose audio file upload. Scores are approximate transcript-similarity feedback, not professional phoneme-level pronunciation assessment.
+
 ### Run full demo workflow
 
 ```bash
@@ -207,6 +231,8 @@ From [`.env.example`](/mnt/c/Users/张乐航/Desktop/英文学习软件/.env.exa
 - `DEEPSEEK_API_KEY`: required for translation, glossary extraction, QA generation, and review
 - `AUTO_TRANSLATE_ON_INGEST`: auto-run translation after parsing if DeepSeek is configured
 - `WHISPER_MODEL_SIZE`: local whisper model size, default `base`
+- `RELATED_PAPERS_ENABLE_NETWORK`: disabled by default; enables Semantic Scholar/arXiv/Crossref metadata lookup for related papers and reference links
+- `SEMANTIC_SCHOLAR_API_KEY`: optional key for Semantic Scholar rate limits; not required for offline validation
 - `ENABLE_AZURE_PRONUNCIATION`: reserved for future work, should stay `false` in Round 1
 
 ## Current limitations

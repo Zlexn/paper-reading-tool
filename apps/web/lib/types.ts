@@ -184,6 +184,53 @@ export type RelatedPaperSearchResponse = {
   cached?: boolean;
 };
 
+export type PaperReference = {
+  raw: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string;
+  doi: string;
+  arxiv_id: string;
+  url: string;
+  open_access_url: string;
+  source: "parsed" | "crossref" | "arxiv" | "semantic_scholar";
+  message: string;
+};
+
+export type PaperReferencesResponse = {
+  paper_id: string;
+  ok: boolean;
+  references: PaperReference[];
+  message: string;
+  sources: string[];
+  duration_seconds: number;
+  cached?: boolean;
+  source_url?: string;
+};
+
+export type PaperAssistantIntent =
+  | "ordinary_grounded_qa"
+  | "paper_summary"
+  | "method_explanation"
+  | "contributions_limitations"
+  | "references_lookup"
+  | "related_papers";
+
+export type PaperAssistantResponse = {
+  intent: PaperAssistantIntent;
+  answer: string;
+  confidence: "high" | "medium" | "low";
+  evidence: QaResponse["contexts"];
+  references: PaperReference[];
+  related_papers: RelatedPaperSearchResult[];
+  message: string;
+  llm_step: LlmStepMeta | null;
+  source: string;
+  duration_seconds: number | null;
+  cached?: boolean;
+};
+
 export type TranslationReview = {
   score: number;
   dimension_scores: {

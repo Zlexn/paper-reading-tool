@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ from app.services.llm import (
     translate_selected_text_plain,
 )
 from app.services.pdf_parser import ParsedPaper, parse_pdf
+from app.services.references import references_response
 from app.services.related_papers import search_related_papers as search_related_papers_for_detail
 from app.services.speech import speech_service
 from app.utils.text import build_match_query
@@ -51,6 +53,19 @@ class GlobalGlossaryTermNotFoundError(FileNotFoundError):
 
 class LlmUnavailableError(RuntimeError):
     pass
+
+
+AssistantIntent = str
+
+
+ASSISTANT_INTENTS = {
+    "ordinary_grounded_qa",
+    "paper_summary",
+    "method_explanation",
+    "contributions_limitations",
+    "references_lookup",
+    "related_papers",
+}
 
 
 def _llm_cache_has(cache_key: str) -> bool:
@@ -1140,6 +1155,198 @@ def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, A
     return answer
 
 
+def get_paper_references(paper_id: str, enable_network: bool | None = None, limit: int = 30) -> dict[str, Any]:
+    paper = get_paper_detail(paper_id)
+    return references_response(paper_id, paper["paragraphs"], enable_network=enable_network, limit=limit)
+
+
+def route_assistant_intent(question: str, intent: str = "auto") -> AssistantIntent:
+    explicit = intent.strip().lower() if intent else "auto"
+    if explicit in ASSISTANT_INTENTS:
+        return explicit
+    text = question.strip().lower()
+    if re.search(r"参考文献|引用的论文|文中引用|下载链接|download links?|references?|bibliography", text, re.IGNORECASE):
+        return "references_lookup"
+    if re.search(r"相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关研究|related papers?|similar papers?|related work|similar work|literature", text, re.IGNORECASE):
+        return "related_papers"
+    if re.search(r"总结|概括|主要讲了什么|summary|summari[sz]e|main idea|selected section|选中", text, re.IGNORECASE):
+        return "paper_summary"
+    if re.search(r"方法是什么|模型结构|怎么做|怎么做的|methodology|explain (?:the )?methods?|what (?:is|are) (?:the )?methods?|approach|model architecture|pipeline", text, re.IGNORECASE):
+        return "method_explanation"
+    if re.search(r"贡献|不足|局限|限制|优缺点|contribution|limitation|weakness|strength", text, re.IGNORECASE):
+        return "contributions_limitations"
+    return "ordinary_grounded_qa"
+
+
+def _paragraph_payload(row: Any) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "section_title": row["section_title"],
+        "page_number": row["page_number"],
+        "original_text": row["original_text"],
+        "translated_text": row["translated_text"],
+    }
+
+
+def _section_contexts(paper_id: str, patterns: tuple[str, ...], limit: int = 8) -> list[dict[str, Any]]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, section_title, page_number, original_text, translated_text FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+    contexts: list[dict[str, Any]] = []
+    lowered_patterns = tuple(pattern.lower() for pattern in patterns)
+    for row in rows:
+        title = str(row["section_title"] or "").lower()
+        text = str(row["original_text"] or "").lower()
+        if any(pattern in title or pattern in text[:240] for pattern in lowered_patterns):
+            contexts.append(_paragraph_payload(row))
+            if len(contexts) >= limit:
+                break
+    if contexts:
+        return contexts
+    return [_paragraph_payload(row) for row in rows[:limit]]
+
+
+def _selected_context(selected_text: str) -> list[dict[str, Any]]:
+    text = selected_text.strip()
+    if not text:
+        return []
+    return [
+        {
+            "id": "selected_text",
+            "section_title": "当前选中文本",
+            "page_number": 0,
+            "original_text": text,
+            "translated_text": "",
+        }
+    ]
+
+
+def _local_context_answer(intent: AssistantIntent, contexts: list[dict[str, Any]], paper: dict[str, Any]) -> dict[str, Any]:
+    title = paper.get("title") or paper.get("original_filename") or "当前论文"
+    if intent == "paper_summary":
+        lead = f"本地摘要：{title} 的完整生成式总结需要配置 DeepSeek；当前先给出可核查的论文片段线索。"
+    elif intent == "method_explanation":
+        lead = "本地方法解释：DeepSeek 未配置，当前列出方法相关段落，避免编造流程细节。"
+    elif intent == "contributions_limitations":
+        lead = "本地贡献与不足梳理：DeepSeek 未配置，当前只基于可检索段落提示可能位置，不扩展未出现的信息。"
+    else:
+        lead = "DeepSeek 尚未配置，因此当前返回的是基于检索段落的本地回答。请结合下方原文上下文继续判断。"
+    evidence_lines = []
+    for context in contexts[:5]:
+        section = context.get("section_title") or "正文"
+        page = context.get("page_number") or "-"
+        snippet = str(context.get("original_text") or "")[:220]
+        evidence_lines.append(f"- {section} p.{page}：{snippet}")
+    answer = lead
+    if evidence_lines:
+        answer = f"{lead}\n" + "\n".join(evidence_lines)
+    return {
+        "answer": answer,
+        "citations": [context["id"] for context in contexts],
+        "confidence": "low",
+        "answer_language": "zh-CN",
+        "contexts": contexts,
+        "llm_step": None,
+    }
+
+
+def _assistant_question_for_intent(intent: AssistantIntent, question: str, selected_text: str) -> str:
+    if intent == "paper_summary":
+        target = "当前选中文本" if selected_text.strip() else "整篇论文"
+        return f"请用简体中文总结{target}。要求覆盖研究问题、方法、主要发现、贡献和局限；只依据给定上下文。用户原问题：{question}"
+    if intent == "method_explanation":
+        return f"请用简体中文解释这篇论文的方法、模型结构或实验流程；只依据给定上下文，不足之处要说明。用户原问题：{question}"
+    if intent == "contributions_limitations":
+        return f"请用简体中文列出这篇论文的贡献、创新点、局限和可能不足；只依据给定上下文，不要猜测。用户原问题：{question}"
+    return question
+
+
+def _answer_assistant_contextual(
+    paper_id: str,
+    question: str,
+    intent: AssistantIntent,
+    selected_text: str = "",
+) -> dict[str, Any]:
+    paper = get_paper_detail(paper_id)
+    contexts = _selected_context(selected_text)
+    if not contexts:
+        if intent == "paper_summary":
+            contexts = _section_contexts(paper_id, ("abstract", "introduction", "conclusion", "discussion", "limitations"), limit=10)
+        elif intent == "method_explanation":
+            contexts = _section_contexts(paper_id, ("method", "methods", "methodology", "approach", "model", "framework", "pipeline", "formulation"), limit=10)
+        elif intent == "contributions_limitations":
+            contexts = _section_contexts(paper_id, ("contribution", "limitation", "discussion", "conclusion", "future work", "we propose", "we present"), limit=10)
+        else:
+            return answer_question(paper_id, question, top_k=6)
+    if not llm_client.is_configured():
+        return _local_context_answer(intent, contexts, paper)
+    glossary_terms: list[dict[str, Any]] = []
+    with get_connection() as conn:
+        glossary_terms = _locked_glossary_terms(conn, paper_id)
+    routed_question = _assistant_question_for_intent(intent, question, selected_text)
+    cache_key = cache_key_for_qa(routed_question, contexts, glossary_terms=glossary_terms)
+    started_at = time.perf_counter()
+    try:
+        answer = llm_answer_question(routed_question, contexts, glossary_terms=glossary_terms)
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    answer["contexts"] = contexts
+    answer["llm_step"] = _llm_step_meta(f"paper_assistant_{intent}", cache_key, started_at)
+    return answer
+
+
+def paper_assistant(paper_id: str, question: str, selected_text: str = "", intent: str = "auto") -> dict[str, Any]:
+    ensure_paper_exists(paper_id)
+    routed_intent = route_assistant_intent(question, intent)
+    evidence: list[dict[str, Any]] = []
+    references: list[dict[str, Any]] = []
+    related_papers: list[dict[str, Any]] = []
+    message = ""
+    source_result: dict[str, Any] | None = None
+    if routed_intent == "references_lookup":
+        source_result = get_paper_references(paper_id)
+        references = source_result["references"]
+        message = source_result["message"]
+        answer = (
+            f"已找到 {len(references)} 条可核查参考文献。"
+            if references
+            else "未能从当前解析文本中可靠识别参考文献；我不会编造参考文献或下载链接。"
+        )
+        confidence = "medium" if references else "low"
+    elif routed_intent == "related_papers":
+        source_result = search_related_papers(paper_id, query=question, limit=8)
+        related_papers = source_result["papers"]
+        message = source_result["message"]
+        answer = (
+            f"外部相似论文检索返回 {len(related_papers)} 条结果，来源：{source_result['source']}。"
+            if related_papers
+            else source_result["message"]
+        )
+        confidence = "medium" if related_papers else "low"
+    else:
+        qa = _answer_assistant_contextual(paper_id, question, routed_intent, selected_text=selected_text)
+        evidence = qa.get("contexts", [])
+        answer = qa.get("answer", "")
+        confidence = qa.get("confidence", "low")
+        message = "回答仅依据当前论文已解析文本；上下文不足时不会补造信息。"
+        source_result = qa
+    return {
+        "intent": routed_intent,
+        "answer": answer,
+        "confidence": confidence,
+        "evidence": evidence,
+        "references": references,
+        "related_papers": related_papers,
+        "message": message,
+        "llm_step": source_result.get("llm_step") if isinstance(source_result, dict) else None,
+        "source": source_result.get("source") if isinstance(source_result, dict) else "",
+        "duration_seconds": source_result.get("duration_seconds") if isinstance(source_result, dict) else None,
+        "cached": source_result.get("cached") if isinstance(source_result, dict) else False,
+    }
+
+
 def search_related_papers(paper_id: str, query: str | None = None, limit: int = 8, enable_network: bool | None = None) -> dict[str, Any]:
     paper = get_paper_detail(paper_id)
     return search_related_papers_for_detail(paper, query=query, limit=limit, enable_network=enable_network)
@@ -1241,7 +1448,7 @@ def run_selected_text_speech_practice(reference_text: str, audio_path: Path) -> 
             "extra_words": [],
             "substitutions": [],
             "feedback": [
-                "当前本地语音评分模块不可用或未安装；可先进行朗读练习，评分将在语音模块启用后可用。"
+                "当前本地语音评分模块不可用或未安装；可先进行朗读练习。若要启用评分，请运行 ./scripts/setup_speech_local.sh --install；如需预先下载小模型，再追加 --download-small-model。"
             ],
         }
     report = speech_service.analyze(audio_path, reference_text)

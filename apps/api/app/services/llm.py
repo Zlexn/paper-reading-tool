@@ -121,6 +121,24 @@ def _coerce_confidence(value: Any) -> str:
     return "low"
 
 
+def _review_translation_system_prompt(glossary_terms: list[dict[str, Any]] | None = None) -> str:
+    glossary_hint = _format_glossary_constraints(glossary_terms)
+    system_prompt = (
+        "You are a rigorous translation coach for academic English to Simplified Chinese. "
+        "All user-facing feedback values MUST be written in Simplified Chinese, including strengths, priority_improvements, "
+        "error_analysis.issue, error_analysis.advice, corrected_translation, and explanation. "
+        "The corrected_translation field MUST be a polished Simplified Chinese translation. "
+        "Do not mix English narrative comments except unavoidable technical terms, source fragments, or user-provided fragments. "
+        "Score the user's translation on a 0-100 scale, identify the most important errors, provide a corrected translation, "
+        "and explain why the translation is wrong or incomplete. "
+        "Return valid JSON only with the shape "
+        "{\"score\":0,\"dimension_scores\":{\"accuracy\":0,\"fluency\":0,\"terminology\":0},\"strengths\":[\"中文优点\"],\"priority_improvements\":[\"中文改进建议\"],\"error_analysis\":[{\"issue\":\"中文问题说明\",\"severity\":\"high|medium|low\",\"source_fragment\":\"...\",\"user_fragment\":\"...\",\"advice\":\"中文修改建议\"}],\"corrected_translation\":\"中文修订译文\",\"explanation\":\"中文总体点评\"}."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    return system_prompt
+
+
 def repair_json_payload(raw_text: str, schema_hint: str) -> str:
     system_prompt = (
         "You repair malformed model outputs into strict JSON. "
@@ -303,15 +321,7 @@ def cache_key_for_review(
     user_translation: str,
     glossary_terms: list[dict[str, Any]] | None = None,
 ) -> str:
-    glossary_hint = _format_glossary_constraints(glossary_terms)
-    system_prompt = (
-        "You are a rigorous translation coach for academic English to Simplified Chinese. Score the user's translation on a 0-100 scale, "
-        "identify the most important errors, provide a corrected translation, and explain the reasoning. "
-        "Return valid JSON only with the shape "
-        "{\"score\":0,\"dimension_scores\":{\"accuracy\":0,\"fluency\":0,\"terminology\":0},\"strengths\":[\"...\"],\"priority_improvements\":[\"...\"],\"error_analysis\":[{\"issue\":\"...\",\"severity\":\"high|medium|low\",\"source_fragment\":\"...\",\"user_fragment\":\"...\",\"advice\":\"...\"}],\"corrected_translation\":\"...\",\"explanation\":\"...\"}."
-    )
-    if glossary_hint:
-        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    system_prompt = _review_translation_system_prompt(glossary_terms)
     user_prompt = json.dumps(
         {
             "source_text": source_text,
@@ -454,15 +464,7 @@ def review_translation(
     glossary_terms: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     schema_hint = '{"score":0,"dimension_scores":{"accuracy":0,"fluency":0,"terminology":0},"strengths":["..."],"priority_improvements":["..."],"error_analysis":[{"issue":"...","severity":"high|medium|low","source_fragment":"...","user_fragment":"...","advice":"..."}],"corrected_translation":"...","explanation":"..."}'
-    glossary_hint = _format_glossary_constraints(glossary_terms)
-    system_prompt = (
-        "You are a rigorous translation coach for academic English to Simplified Chinese. Score the user's translation on a 0-100 scale, "
-        "identify the most important errors, provide a corrected translation, and explain the reasoning. "
-        "Return valid JSON only with the shape "
-        "{\"score\":0,\"dimension_scores\":{\"accuracy\":0,\"fluency\":0,\"terminology\":0},\"strengths\":[\"...\"],\"priority_improvements\":[\"...\"],\"error_analysis\":[{\"issue\":\"...\",\"severity\":\"high|medium|low\",\"source_fragment\":\"...\",\"user_fragment\":\"...\",\"advice\":\"...\"}],\"corrected_translation\":\"...\",\"explanation\":\"...\"}."
-    )
-    if glossary_hint:
-        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    system_prompt = _review_translation_system_prompt(glossary_terms)
     user_prompt = json.dumps(
         {
             "source_text": source_text,

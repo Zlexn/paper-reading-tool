@@ -26,9 +26,11 @@ from app.services.papers import (
     get_paper_detail,
     get_paper_pdf_path,
     get_global_glossary_term,
+    get_paper_references,
     import_global_term_to_paper,
     list_global_glossary_terms,
     list_papers,
+    paper_assistant,
     preview_apply_global_glossary_to_paper,
     refresh_glossary_step,
     review_selected_text_translation,
@@ -64,6 +66,12 @@ class QuestionRequest(BaseModel):
 class RelatedPaperSearchRequest(BaseModel):
     query: str | None = None
     limit: int = 8
+
+
+class PaperAssistantRequest(BaseModel):
+    question: str
+    selected_text: str = ""
+    intent: str = "auto"
 
 
 class ReviewTranslationRequest(BaseModel):
@@ -297,6 +305,27 @@ async def trigger_glossary_refresh(paper_id: str) -> dict:
 async def paper_qa(paper_id: str, request: QuestionRequest) -> dict:
     try:
         return answer_question(paper_id, request.question, request.top_k)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.get("/papers/{paper_id}/references")
+async def paper_references(paper_id: str) -> dict:
+    try:
+        return get_paper_references(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.post("/papers/{paper_id}/assistant")
+async def paper_assistant_route(paper_id: str, request: PaperAssistantRequest) -> dict:
+    try:
+        return paper_assistant(
+            paper_id,
+            question=request.question,
+            selected_text=request.selected_text,
+            intent=request.intent,
+        )
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paper not found") from exc
 

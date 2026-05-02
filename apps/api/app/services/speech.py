@@ -89,25 +89,26 @@ class SpeechPracticeService:
     def analyze(self, audio_path: Path, reference_text: str) -> SpeechPracticeReport:
         if not self.transcriber.is_available():
             raise SpeechAdapterError(
-                "Local transcription is unavailable. Install the 'speech' extra for the API to enable faster-whisper."
+                "本地语音评分模块不可用或未安装。请运行 ./scripts/setup_speech_local.sh --install 安装 faster-whisper；"
+                "如需预先下载小模型，再追加 --download-small-model。"
             )
         transcript = self.transcriber.transcribe(audio_path)
         alignment = align_tokens(reference_text, transcript)
         feedback: list[str] = []
         if alignment.accuracy_score >= 95:
-            feedback.append("Reading is very close to the reference paragraph. Focus on consistency and pacing.")
+            feedback.append("识别结果与原文非常接近，可以继续关注语速稳定性和停顿。")
         elif alignment.accuracy_score >= 80:
-            feedback.append("Most content was recognized correctly. Review the missing or substituted words for cleaner delivery.")
+            feedback.append("大部分内容识别正确，请重点复习漏读或替换的词。")
         else:
-            feedback.append("A noticeable portion of the paragraph was missed or altered. Slow down and practice phrase by phrase.")
+            feedback.append("有较明显的漏读或误读，建议放慢速度，按短语分段练习。")
         if alignment.missing_words:
-            feedback.append("Missing words suggest skipped content or weak articulation in those spots.")
+            feedback.append("漏词通常表示跳读，或对应位置发音不够清晰。")
         if alignment.substitutions:
-            feedback.append("Substituted words often point to unclear pronunciation or unstable stress patterns.")
+            feedback.append("替换词通常提示发音、重音或连读不够稳定。")
         if alignment.extra_words:
-            feedback.append("Extra words can come from hesitation sounds or inserted filler while reading.")
+            feedback.append("多出的词可能来自犹豫音、重复或朗读时插入的填充词。")
         feedback.append(
-            "This Round 1 report is based on transcription fidelity, not phoneme-level pronunciation scoring."
+            "这是本地近似评分，依据转写相似度计算，不是专业音素级发音评分。"
         )
         return SpeechPracticeReport(
             transcript=transcript,

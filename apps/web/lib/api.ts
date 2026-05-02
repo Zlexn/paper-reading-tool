@@ -8,6 +8,9 @@ import {
   GlobalGlossaryTerm,
   ImportGlobalGlossaryResult,
   PaperDetail,
+  PaperAssistantIntent,
+  PaperAssistantResponse,
+  PaperReferencesResponse,
   PaperGlossaryExport,
   PaperSummary,
   PaperTranslationResponse,
@@ -130,6 +133,12 @@ export const api = {
     request<QaResponse>(`/papers/${paperId}/qa`, {
       method: "POST",
       body: JSON.stringify({ question, top_k: 6 }),
+    }),
+  paperReferences: (paperId: string) => request<PaperReferencesResponse>(`/papers/${paperId}/references`),
+  assistant: (paperId: string, payload: { question: string; selected_text?: string; intent?: PaperAssistantIntent | "auto" }) =>
+    request<PaperAssistantResponse>(`/papers/${paperId}/assistant`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   relatedPapers: (paperId: string, payload: { query?: string; limit?: number }) =>
     request<RelatedPaperSearchResponse>(`/papers/${paperId}/related-papers`, {

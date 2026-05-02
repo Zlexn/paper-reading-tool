@@ -15,15 +15,19 @@ from app.services.papers import (
     export_locked_terms_to_global_library,
     export_paper_glossary,
     get_paper_detail,
+    get_paper_references,
     import_global_term_to_paper,
     LlmUnavailableError,
     list_global_glossary_terms,
+    paper_assistant,
     preview_apply_global_glossary_to_paper,
     refresh_glossary_step,
+    route_assistant_intent,
     search_related_papers,
     update_global_glossary_term,
     update_glossary_term,
 )
+from app.services.llm import _review_translation_system_prompt
 
 
 def latest_demo_paper_id(db_path: Path) -> str:
@@ -149,6 +153,14 @@ def main() -> None:
 
     qa = answer_question(paper_id, "What does the method validate?", top_k=3)
     related = search_related_papers(paper_id, query="这个论文相似的论文还有哪些？", limit=5, enable_network=False)
+    references = get_paper_references(paper_id, enable_network=False)
+    assistant_related = paper_assistant(paper_id, "相似论文", intent="auto")
+    assistant_references = paper_assistant(paper_id, "参考文献下载链接", intent="auto")
+    assistant_summary = paper_assistant(paper_id, "总结这篇论文", intent="auto")
+    assistant_method = paper_assistant(paper_id, "这篇论文的方法是什么？", intent="auto")
+    assistant_limits = paper_assistant(paper_id, "这篇论文的贡献和不足是什么？", intent="auto")
+    assistant_ordinary = paper_assistant(paper_id, "What does the method validate?", intent="auto")
+    review_prompt = _review_translation_system_prompt()
 
     checks = {
         "paper_id": paper_id,
@@ -164,6 +176,23 @@ def main() -> None:
         "related_papers_source": related["source"],
         "related_papers_count": len(related["papers"]),
         "related_papers_message": related["message"],
+        "references_count": len(references["references"]),
+        "references_message": references["message"],
+        "assistant_related_intent": assistant_related["intent"],
+        "assistant_related_count": len(assistant_related["related_papers"]),
+        "assistant_references_intent": assistant_references["intent"],
+        "assistant_references_count": len(assistant_references["references"]),
+        "assistant_summary_intent": assistant_summary["intent"],
+        "assistant_summary_evidence_count": len(assistant_summary["evidence"]),
+        "assistant_method_intent": assistant_method["intent"],
+        "assistant_method_evidence_count": len(assistant_method["evidence"]),
+        "assistant_limits_intent": assistant_limits["intent"],
+        "assistant_limits_evidence_count": len(assistant_limits["evidence"]),
+        "assistant_ordinary_intent": assistant_ordinary["intent"],
+        "assistant_ordinary_evidence_count": len(assistant_ordinary["evidence"]),
+        "intent_related_direct": route_assistant_intent("相似论文", "auto"),
+        "intent_references_direct": route_assistant_intent("参考文献下载链接", "auto"),
+        "review_prompt_requires_chinese": "Simplified Chinese" in review_prompt and "MUST" in review_prompt and "中文" in review_prompt,
         "glossary_count": len(detail_after["glossary"]),
         "glossary_lock_update_attempted": bool(first_glossary_id),
         "glossary_locked": glossary_locked,
@@ -203,6 +232,30 @@ def main() -> None:
         raise RuntimeError("Expected no fabricated related paper entries in no-network regression")
     if "编造" not in checks["related_papers_message"] and "离线" not in checks["related_papers_message"]:
         raise RuntimeError("Expected clean no-network related-papers message")
+    if checks["references_count"] < 0:
+        raise RuntimeError("References count is invalid")
+    if "不会" not in checks["references_message"] and "不" not in checks["references_message"]:
+        raise RuntimeError("Expected references response to avoid fabricated link wording")
+    if checks["assistant_related_intent"] != "related_papers":
+        raise RuntimeError("Expected assistant to route similar-paper query to related_papers")
+    if checks["assistant_related_count"] != 0:
+        raise RuntimeError("Expected no fabricated related papers in assistant offline path")
+    if checks["assistant_references_intent"] != "references_lookup":
+        raise RuntimeError("Expected assistant to route reference download query to references_lookup")
+    if checks["assistant_summary_intent"] != "paper_summary" or checks["assistant_summary_evidence_count"] < 1:
+        raise RuntimeError("Expected assistant summary route to include evidence")
+    if checks["assistant_method_intent"] != "method_explanation" or checks["assistant_method_evidence_count"] < 1:
+        raise RuntimeError("Expected assistant method route to include evidence")
+    if checks["assistant_limits_intent"] != "contributions_limitations" or checks["assistant_limits_evidence_count"] < 1:
+        raise RuntimeError("Expected assistant contribution/limitation route to include evidence")
+    if checks["assistant_ordinary_intent"] != "ordinary_grounded_qa":
+        raise RuntimeError("Expected ordinary assistant question to preserve grounded QA route")
+    if checks["assistant_ordinary_evidence_count"] < 1:
+        raise RuntimeError("Expected ordinary assistant QA to include evidence contexts")
+    if checks["intent_related_direct"] != "related_papers" or checks["intent_references_direct"] != "references_lookup":
+        raise RuntimeError("Expected direct intent router checks to pass")
+    if not checks["review_prompt_requires_chinese"]:
+        raise RuntimeError("Expected review prompt to require Simplified Chinese feedback")
     if first_glossary_id:
         if checks["persisted_term_translation"] != updated_translation:
             raise RuntimeError("Expected glossary translation edit to persist")

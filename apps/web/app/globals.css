@@ -154,6 +154,7 @@ textarea {
   height: calc(100vh - 24px);
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .reader-shell {
@@ -186,12 +187,13 @@ textarea {
 .library-rail,
 .qa-rail {
   position: relative;
+  align-self: stretch;
   min-height: calc(100vh - 24px);
   overflow: visible;
 }
 
 .rail-content {
-  min-height: calc(100vh - 26px);
+  min-height: 100%;
   overflow: visible;
   padding: 12px;
 }
@@ -528,12 +530,13 @@ textarea {
 }
 
 .popover-grip {
-  cursor: move;
+  cursor: grab;
   color: var(--text-soft);
   font-size: 0.78rem;
   line-height: 1;
-  padding: 0 2px;
+  padding: 6px 4px;
   user-select: none;
+  touch-action: none;
 }
 
 .selection-result-popover {
@@ -552,8 +555,14 @@ textarea {
 }
 
 .drag-handle {
-  cursor: move;
+  cursor: grab;
   user-select: none;
+  touch-action: none;
+}
+
+.selection-popover:has([data-drag-handle='true']:active) .popover-grip,
+.selection-result-popover:has([data-drag-handle='true']:active) .drag-handle {
+  cursor: grabbing;
 }
 
 .selected-source {
@@ -605,7 +614,8 @@ textarea {
 }
 
 .inline-actions,
-.terms-actions {
+.terms-actions,
+.quick-action-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
