@@ -6,7 +6,7 @@ import 'react-pdf/dist/Page/TextLayer.css';
 import { useEffect, useState } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 
-pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+pdfjs.GlobalWorkerOptions.workerSrc = 'pdf.worker.mjs';
 
 type PdfReaderProps = {
   fileUrl: string;
