@@ -58,6 +58,13 @@ function paperStatusLabel(status: string): string {
   return '部分待翻译';
 }
 
+function readerStatusLabel(status: string): string {
+  if (status === 'ready') return 'PDF 就绪';
+  if (status === 'processing') return '解析中';
+  if (status === 'error') return '解析异常';
+  return status || '未知状态';
+}
+
 function actionLabel(action: SelectionAction): string {
   if (action === 'translate') return '翻译';
   if (action === 'explain') return '解释';
@@ -74,6 +81,8 @@ function selectionPoint(rect: { x: number; y: number } | null): { x: number; y: 
     y: Math.min(Math.max(rect.y, 90), window.innerHeight - 120),
   };
 }
+
+const THEME_STORAGE_KEY = 'paper-tool-theme';
 
 export function AppShell() {
   const [papers, setPapers] = useState<PaperSummary[]>([]);
@@ -102,8 +111,11 @@ export function AppShell() {
   const [applyPreview, setApplyPreview] = useState<ApplyGlobalGlossaryPreviewResult | null>(null);
   const [termsOpen, setTermsOpen] = useState(false);
   const [globalGlossaryOpen, setGlobalGlossaryOpen] = useState(false);
+  const [registerOpen, setRegisterOpen] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [darkMode, setDarkMode] = useState(false);
+  const [themeReady, setThemeReady] = useState(false);
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -128,6 +140,10 @@ export function AppShell() {
 
   const pdfFileUrl = useMemo(() => {
     return paperDetail ? api.paperPdfUrl(paperDetail.id) : '';
+  }, [paperDetail]);
+
+  const pdfStorageReady = useMemo(() => {
+    return Boolean(paperDetail?.stored_pdf_path && paperDetail.stored_pdf_path !== 'pending');
   }, [paperDetail]);
 
   const popoverStyle = useMemo(() => {
@@ -199,6 +215,7 @@ export function AppShell() {
 
   const captureSelection = useCallback((text: string, rect: { x: number; y: number } | null) => {
     if (!text.trim()) {
+      closeSelectionUi();
       return;
     }
     setSelectedText(text.trim());
@@ -206,6 +223,24 @@ export function AppShell() {
     setSelectionMode('actions');
     resetSelectionResults();
   }, []);
+
+  useEffect(() => {
+    const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (storedTheme === 'dark' || storedTheme === 'light') {
+      setDarkMode(storedTheme === 'dark');
+      setThemeReady(true);
+      return;
+    }
+    setDarkMode(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
+    setThemeReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!themeReady) {
+      return;
+    }
+    window.localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+  }, [darkMode, themeReady]);
 
   useEffect(() => {
     void (async () => {
@@ -317,7 +352,7 @@ export function AppShell() {
     }
     await runTask(async () => {
       const result = await api.registerPaper(registerPath.trim());
-      setNotice(`已登记 ${registerPath.trim()}，开始解析。`);
+      setNotice(`已登记 ${registerPath.trim()}，后端正在复制并解析；登记路径必须是后端服务能访问的本机路径。`);
       setRegisterPath('');
       const refreshed = await api.papers();
       setPapers(refreshed);
@@ -618,16 +653,29 @@ export function AppShell() {
               <button type="submit" disabled={loading}>上传</button>
             </form>
 
-            <form className="stack-form compact-form" onSubmit={handleRegister}>
-              <label className="field-label">登记本地路径</label>
-              <input
-                type="text"
-                value={registerPath}
-                onChange={(event) => setRegisterPath(event.target.value)}
-                placeholder="/absolute/path/to/paper.pdf"
-              />
-              <button type="submit" disabled={loading}>登记</button>
-            </form>
+            <details
+              className="advanced-register compact-form"
+              open={registerOpen}
+              onToggle={(event) => setRegisterOpen(event.currentTarget.open)}
+            >
+              <summary>高级：登记本地路径</summary>
+              {registerOpen ? (
+                <form className="stack-form" onSubmit={handleRegister}>
+                  <p className="advanced-help">
+                    普通使用建议直接上传 PDF。登记只适用于后端服务已经能读取的本机绝对路径；浏览器不会上传文件内容。
+                    如果后端运行在 WSL 中，本地路径请使用 /mnt/c/... 格式，Windows 的 C:\... 路径可能无法被 WSL 后端读取。
+                  </p>
+                  <label className="field-label">后端可访问的 PDF 路径</label>
+                  <input
+                    type="text"
+                    value={registerPath}
+                    onChange={(event) => setRegisterPath(event.target.value)}
+                    placeholder="/absolute/path/to/paper.pdf"
+                  />
+                  <button type="submit" className="ghost" disabled={loading}>登记路径</button>
+                </form>
+              ) : null}
+            </details>
 
             <div className="paper-list">
               {papers.map((paper) => {
@@ -641,11 +689,13 @@ export function AppShell() {
                   >
                     <strong>{paper.title || paper.original_filename}</strong>
                     <span>{paper.authors || '未知作者'}</span>
-                    <span className="muted">{paperStatusLabel(paper.translation_overview.paper_status)}</span>
+                    <span className="muted">
+                      {readerStatusLabel(paper.status)} · {paperStatusLabel(paper.translation_overview.paper_status)}
+                    </span>
                   </button>
                 );
               })}
-              {papers.length === 0 ? <p className="empty-hint">还没有论文。可以先上传 PDF 或登记本地文件路径。</p> : null}
+              {papers.length === 0 ? <p className="empty-hint">还没有论文。通常直接上传 PDF 即可。</p> : null}
             </div>
           </div>
         ) : (
@@ -1016,7 +1066,7 @@ export function AppShell() {
   }
 
   return (
-    <main className="page-shell">
+    <main className="page-shell" data-theme={darkMode ? 'dark' : 'light'}>
       <section className={`reader-shell ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
         {renderLibraryRail()}
 
@@ -1030,7 +1080,17 @@ export function AppShell() {
                     {paperDetail.authors || '未知作者'} · {progressText} · 更新于 {formatTime(paperDetail.updated_at)}
                   </p>
                 </div>
-                <span className="reader-status">{paperDetail.status}</span>
+                <div className="reader-top-actions">
+                  <button
+                    type="button"
+                    className="ghost small-button theme-toggle"
+                    aria-pressed={darkMode}
+                    onClick={() => setDarkMode((value) => !value)}
+                  >
+                    {darkMode ? '日间' : '夜间'}
+                  </button>
+                  <span className="reader-status">{readerStatusLabel(paperDetail.status)}</span>
+                </div>
               </div>
 
               {paperDetail.error_message ? <p className="error-banner compact-banner">{paperDetail.error_message}</p> : null}
@@ -1038,14 +1098,38 @@ export function AppShell() {
               {renderTermsDrawer()}
 
               <div className="pdf-stage">
-                <PdfReader fileUrl={pdfFileUrl} onSelection={captureSelection} />
-                {!selectedText ? (
+                {pdfStorageReady ? (
+                  <PdfReader fileUrl={pdfFileUrl} paperStatus={paperDetail.status} onSelection={captureSelection} />
+                ) : (
+                  <div className="pdf-status-panel">
+                    <strong>PDF 文件正在准备</strong>
+                    <p>后端正在把原始 PDF 写入本地存储。通常只需要几秒，这不是全文翻译或 DeepSeek 处理变慢。</p>
+                    <p className="muted">如果长时间停留在这里，请确认上传是否完成，或重新选择左侧论文刷新状态。</p>
+                    <button
+                      type="button"
+                      className="ghost small-button"
+                      disabled={loading}
+                      onClick={() => void loadPaperDetail(paperDetail.id)}
+                    >
+                      刷新状态
+                    </button>
+                  </div>
+                )}
+                {pdfStorageReady && !selectedText ? (
                   <p className="reader-hint">请直接在 PDF 页面上划词、划句或划段后使用操作。</p>
                 ) : null}
               </div>
             </>
           ) : (
             <div className="empty-state">
+              <button
+                type="button"
+                className="ghost small-button theme-toggle"
+                aria-pressed={darkMode}
+                onClick={() => setDarkMode((value) => !value)}
+              >
+                {darkMode ? '切换日间模式' : '切换夜间模式'}
+              </button>
               <h2>选择一篇论文</h2>
               <p>选择左侧论文后，中心会直接进入 PDF 阅读。</p>
             </div>

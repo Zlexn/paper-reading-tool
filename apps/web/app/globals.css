@@ -12,6 +12,24 @@
   --success: #0f766e;
   --danger: #b42318;
   --shadow: 0 12px 32px rgba(15, 23, 42, 0.13);
+  --button-text: #ffffff;
+  --input-bg: #ffffff;
+  --ghost-bg: #ffffff;
+  --ghost-hover: #f1f3f5;
+  --paper-bg: #ffffff;
+  --paper-active-bg: #eff6ff;
+  --reader-status-bg: #fafbfc;
+  --pdf-stage-bg: #e9edf2;
+  --pdf-page-bg: #ffffff;
+  --pdf-page-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
+  --hint-bg: rgba(255, 255, 255, 0.88);
+  --hint-border: rgba(15, 23, 42, 0.12);
+  --popover-bg: rgba(255, 255, 255, 0.98);
+  --notice-bg: #ecfdf5;
+  --notice-border: #99f6e4;
+  --error-bg: #fef3f2;
+  --error-border: #fecaca;
+  --status-panel-bg: rgba(255, 255, 255, 0.93);
 }
 
 * {
@@ -42,7 +60,7 @@ button {
   border-radius: 6px;
   padding: 0.42rem 0.7rem;
   background: var(--accent);
-  color: #fff;
+  color: var(--button-text);
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -58,13 +76,13 @@ button:disabled {
 }
 
 button.ghost {
-  background: #fff;
+  background: var(--ghost-bg);
   color: var(--text);
   border-color: var(--border);
 }
 
 button.ghost:hover {
-  background: var(--surface-muted);
+  background: var(--ghost-hover);
   border-color: var(--border-strong);
 }
 
@@ -73,7 +91,7 @@ textarea {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--input-bg);
   padding: 0.55rem 0.65rem;
   color: var(--text);
 }
@@ -87,6 +105,47 @@ textarea {
   width: 100%;
   min-height: 100vh;
   padding: 12px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.page-shell[data-theme='dark'] {
+  --bg: #11151b;
+  --surface: #171d26;
+  --surface-muted: #242c38;
+  --surface-soft: #1d2530;
+  --border: #334050;
+  --border-strong: #4a5a6b;
+  --text: #e8edf3;
+  --text-soft: #a7b1bd;
+  --accent: #5f8df7;
+  --accent-strong: #87a9ff;
+  --success: #5eead4;
+  --danger: #fda29b;
+  --shadow: 0 16px 44px rgba(0, 0, 0, 0.42);
+  --button-text: #f8fbff;
+  --input-bg: #111821;
+  --ghost-bg: #1b2330;
+  --ghost-hover: #263241;
+  --paper-bg: #151c26;
+  --paper-active-bg: #1d2d48;
+  --reader-status-bg: #111821;
+  --pdf-stage-bg: #0d1117;
+  --pdf-page-bg: #f7f7f4;
+  --pdf-page-shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
+  --hint-bg: rgba(18, 24, 32, 0.88);
+  --hint-border: rgba(148, 163, 184, 0.24);
+  --popover-bg: rgba(23, 29, 38, 0.98);
+  --notice-bg: rgba(20, 83, 45, 0.26);
+  --notice-border: rgba(94, 234, 212, 0.42);
+  --error-bg: rgba(127, 29, 29, 0.28);
+  --error-border: rgba(253, 162, 155, 0.42);
+  --status-panel-bg: rgba(23, 29, 38, 0.94);
+  color-scheme: dark;
+}
+
+.page-shell[data-theme='dark'] .react-pdf__Page canvas {
+  filter: brightness(0.9) contrast(1.02);
 }
 
 .reader-shell {
@@ -227,6 +286,30 @@ textarea {
   font-size: 0.82rem;
 }
 
+.advanced-register {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+}
+
+.advanced-register summary {
+  color: var(--text-soft);
+  cursor: pointer;
+  font-size: 0.82rem;
+  list-style: none;
+}
+
+.advanced-register summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-help {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
 .paper-list,
 .citation-list,
 .term-grid,
@@ -242,7 +325,7 @@ textarea {
   gap: 3px;
   padding: 9px;
   text-align: left;
-  background: #fff;
+  background: var(--paper-bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -264,7 +347,7 @@ textarea {
 
 .paper-card.active {
   border-color: var(--accent);
-  background: #eff6ff;
+  background: var(--paper-active-bg);
 }
 
 .reader-panel {
@@ -293,12 +376,19 @@ textarea {
   font-weight: 650;
 }
 
+.reader-top-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
 .reader-status {
   flex: none;
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0.18rem 0.55rem;
-  background: var(--surface-soft);
+  background: var(--reader-status-bg);
   color: var(--text-soft);
   font-size: 0.76rem;
 }
@@ -307,7 +397,7 @@ textarea {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: #e9edf2;
+  background: var(--pdf-stage-bg);
 }
 
 .pdf-reader {
@@ -331,8 +421,8 @@ textarea {
 }
 
 .react-pdf__Page {
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
-  background: #fff;
+  box-shadow: var(--pdf-page-shadow);
+  background: var(--pdf-page-bg);
 }
 
 .pdf-page-sentinel,
@@ -343,6 +433,57 @@ textarea {
   font-size: 0.88rem;
 }
 
+.pdf-status-panel {
+  align-self: center;
+  justify-self: center;
+  width: min(460px, calc(100% - 32px));
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--status-panel-bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.pdf-stage > .pdf-status-panel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.pdf-reader .pdf-status-panel {
+  margin-top: min(18vh, 140px);
+}
+
+.pdf-status-panel strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.96rem;
+}
+
+.pdf-status-panel p {
+  margin: 0 0 10px;
+  color: var(--text-soft);
+  line-height: 1.65;
+  font-size: 0.86rem;
+}
+
+.pdf-troubleshooting {
+  margin: 0 0 12px;
+  padding-left: 1.1rem;
+  color: var(--text-soft);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.pdf-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
 .reader-hint {
   position: absolute;
   left: 50%;
@@ -351,9 +492,9 @@ textarea {
   max-width: calc(100% - 48px);
   margin: 0;
   padding: 6px 10px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--hint-border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--hint-bg);
   color: var(--text-soft);
   font-size: 0.8rem;
   pointer-events: none;
@@ -365,7 +506,7 @@ textarea {
   z-index: 50;
   transform: translate(-50%, calc(-100% - 12px));
   border: 1px solid var(--border-strong);
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--popover-bg);
   box-shadow: var(--shadow);
 }
 
@@ -453,6 +594,10 @@ textarea {
   font-size: 0.8rem;
 }
 
+.theme-toggle {
+  white-space: nowrap;
+}
+
 .icon-button {
   flex: none;
   width: 28px;
@@ -461,7 +606,7 @@ textarea {
   padding: 0;
   border-radius: 50%;
   border-color: var(--border);
-  background: #fff;
+  background: var(--ghost-bg);
   color: var(--text-soft);
 }
 
@@ -505,7 +650,7 @@ textarea {
 .terms-drawer,
 .global-glossary-drawer {
   border-bottom: 1px solid var(--border);
-  background: #fff;
+  background: var(--surface);
 }
 
 .terms-drawer summary,
@@ -543,7 +688,7 @@ textarea {
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 4px;
-  background: #fff;
+  background: var(--paper-bg);
 }
 
 .term-row textarea,
@@ -573,14 +718,14 @@ textarea {
 }
 
 .notice-banner {
-  background: #ecfdf5;
-  border: 1px solid #99f6e4;
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
   color: var(--success);
 }
 
 .error-banner {
-  background: #fef3f2;
-  border: 1px solid #fecaca;
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
   color: var(--danger);
 }
 
@@ -606,6 +751,7 @@ textarea {
 .empty-state {
   display: grid;
   place-content: center;
+  gap: 8px;
   height: 100%;
   padding: 32px;
   text-align: center;

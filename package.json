@@ -6,6 +6,7 @@
   ],
   "scripts": {
     "dev:web": "npm --workspace apps/web run dev",
-    "build:web": "npm --workspace apps/web run build"
+    "build:web": "npm --workspace apps/web run build",
+    "sync:pdf-worker": "python3 scripts/python/sync_pdf_worker.py"
   }
 }
