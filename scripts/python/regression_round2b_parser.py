@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+for import_path in (REPO_ROOT / ".local" / "api_deps", REPO_ROOT / "apps" / "api"):
+    if str(import_path) not in sys.path:
+        sys.path.insert(0, str(import_path))
 
 from app.services.pdf_parser import parse_pdf
 from app.utils.text import derive_title, split_text_blocks
