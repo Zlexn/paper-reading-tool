@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 import httpx
 
@@ -12,13 +12,24 @@ from app.config import settings
 
 REQUEST_TIMEOUT = httpx.Timeout(timeout=8.0, connect=3.0, read=8.0, write=3.0, pool=3.0)
 NETWORK_DISABLED_MESSAGE = "外部参考文献元数据查询默认关闭；当前仅返回 PDF 已解析出的参考文献，不会补造下载链接。"
-NO_LEGAL_DOWNLOAD_MESSAGE = "合法可用下载链接未找到；可提供 DOI/论文主页用于访问。"
+NO_LEGAL_DOWNLOAD_MESSAGE = "合法 PDF 下载链接未找到；已提供 DOI/论文主页等合法访问入口。"
+NO_LEGAL_LINK_MESSAGE = "未找到可验证的合法访问链接。可以尝试开启外部学术搜索或检查参考文献信息是否完整。"
+UNPAYWALL_NOT_CONFIGURED_MESSAGE = "未配置 Unpaywall 邮箱，开放获取全文发现能力受限。"
 REFERENCE_SECTION_PATTERN = re.compile(r"\b(references|bibliography|works cited|literature cited)\b|参考文献", re.IGNORECASE)
 NUMBERED_REFERENCE_PATTERN = re.compile(r"^\s*(?:\[\d+\]|\d+[.)])\s+")
 DOI_PATTERN = re.compile(r"\b(?:doi:\s*)?(10\.\d{4,9}/[^\s\"<>]+)", re.IGNORECASE)
 ARXIV_PATTERN = re.compile(r"\b(?:arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)\b", re.IGNORECASE)
 YEAR_PATTERN = re.compile(r"\b(19\d{2}|20\d{2})\b")
 URL_PATTERN = re.compile(r"https?://[^\s\"<>]+", re.IGNORECASE)
+
+
+def legal_link(label: str, url: str, link_type: str, source: str) -> dict[str, str]:
+    return {
+        "label": label,
+        "url": url,
+        "type": link_type,
+        "source": source,
+    }
 
 
 def _clean_text(value: Any) -> str:
@@ -148,13 +159,19 @@ def _reference_item(raw: str) -> dict[str, Any]:
     arxiv_id = _clean_text(arxiv_match.group(1)).rstrip(".,;)") if arxiv_match else ""
     url = _clean_url(url_match.group(0)) if url_match else ""
     open_access_url = ""
+    links: list[dict[str, str]] = []
     if arxiv_id:
         normalized_arxiv_id = arxiv_id.removeprefix("arXiv:").removeprefix("arxiv:")
         open_access_url = f"https://arxiv.org/pdf/{normalized_arxiv_id}"
         if not url:
             url = f"https://arxiv.org/abs/{normalized_arxiv_id}"
+        links.append(legal_link("arXiv", f"https://arxiv.org/abs/{normalized_arxiv_id}", "record", "arxiv"))
+        links.append(legal_link("arXiv PDF", open_access_url, "pdf", "arxiv"))
     elif doi:
         url = url or f"https://doi.org/{doi}"
+        links.append(legal_link("DOI", f"https://doi.org/{doi}", "doi", "parsed"))
+    elif url:
+        links.append(legal_link("论文主页", url, "record", "parsed"))
     return {
         "raw": raw,
         "title": _extract_title(raw),
@@ -165,8 +182,9 @@ def _reference_item(raw: str) -> dict[str, Any]:
         "arxiv_id": arxiv_id,
         "url": url,
         "open_access_url": open_access_url,
+        "links": links,
         "source": "parsed",
-        "message": "" if open_access_url else NO_LEGAL_DOWNLOAD_MESSAGE,
+        "message": _link_message(open_access_url, links),
     }
 
 
@@ -184,6 +202,7 @@ def _semantic_headers() -> dict[str, str]:
 
 def _merge_metadata(item: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
     result = {**item}
+    links = list(result.get("links") or [])
     title = _clean_text(metadata.get("title"))
     if title and not result.get("title"):
         result["title"] = title
@@ -207,18 +226,63 @@ def _merge_metadata(item: dict[str, Any], metadata: dict[str, Any]) -> dict[str,
     if doi and not result.get("doi"):
         result["doi"] = doi
         result["url"] = result.get("url") or f"https://doi.org/{doi}"
+    if doi:
+        links = _append_unique_link(links, legal_link("DOI", f"https://doi.org/{doi}", "doi", _clean_text(metadata.get("source")) or "crossref"))
     external_url = _clean_url(metadata.get("url") or metadata.get("URL") or "")
     if external_url and not result.get("url"):
         result["url"] = external_url
+    if external_url:
+        links = _append_unique_link(links, legal_link("论文记录", external_url, "record", _clean_text(metadata.get("source")) or "metadata"))
     open_access_pdf = metadata.get("openAccessPdf") if isinstance(metadata.get("openAccessPdf"), dict) else {}
-    open_access_url = _clean_url(open_access_pdf.get("url") if isinstance(open_access_pdf, dict) else "")
+    open_access_url = _clean_url(metadata.get("open_access_url") or (open_access_pdf.get("url") if isinstance(open_access_pdf, dict) else ""))
     if open_access_url:
         result["open_access_url"] = open_access_url
-        result["message"] = ""
-    result["source"] = _clean_text(metadata.get("source")) or result.get("source") or "parsed"
+        link_source = _clean_text(metadata.get("source")) or "semantic_scholar"
+        links = _append_unique_link(links, legal_link("Open Access PDF", open_access_url, "pdf", link_source))
+    metadata_links = metadata.get("links", [])
+    if isinstance(metadata_links, list):
+        for raw_link in metadata_links:
+            if not isinstance(raw_link, dict):
+                continue
+            url = _clean_url(raw_link.get("url") or raw_link.get("URL") or "")
+            if not url:
+                continue
+            link_type = _clean_text(raw_link.get("type") or "")
+            if link_type not in {"pdf", "doi", "record"}:
+                content_type = _clean_text(raw_link.get("content-type") or raw_link.get("content_type") or "")
+                link_type = "pdf" if "pdf" in content_type.lower() or url.lower().endswith(".pdf") else "record"
+            label = _clean_text(raw_link.get("label")) or ("Open Access PDF" if link_type == "pdf" else "论文记录")
+            links = _append_unique_link(links, legal_link(label, url, link_type, _clean_text(raw_link.get("source")) or _clean_text(metadata.get("source")) or "metadata"))
+    result["links"] = links
     if not result.get("open_access_url"):
-        result["message"] = NO_LEGAL_DOWNLOAD_MESSAGE
+        result["open_access_url"] = _first_pdf_url(links)
+    result["source"] = _clean_text(metadata.get("source")) or result.get("source") or "parsed"
+    result["message"] = _link_message(str(result.get("open_access_url") or ""), links)
     return result
+
+
+def _append_unique_link(links: list[dict[str, str]], link: dict[str, str]) -> list[dict[str, str]]:
+    url = link.get("url", "")
+    if not url:
+        return links
+    if any(existing.get("url") == url for existing in links):
+        return links
+    return [*links, link]
+
+
+def _first_pdf_url(links: list[dict[str, str]]) -> str:
+    for link in links:
+        if link.get("type") == "pdf" and link.get("url"):
+            return link["url"]
+    return ""
+
+
+def _link_message(open_access_url: str, links: list[dict[str, str]]) -> str:
+    if open_access_url:
+        return ""
+    if links:
+        return NO_LEGAL_DOWNLOAD_MESSAGE
+    return NO_LEGAL_LINK_MESSAGE
 
 
 def _semantic_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -256,7 +320,7 @@ def _semantic_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, An
 def _crossref_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, Any] | None:
     doi = item.get("doi")
     if doi:
-        response = client.get(f"https://api.crossref.org/works/{doi}", timeout=REQUEST_TIMEOUT)
+        response = client.get(f"https://api.crossref.org/works/{quote(doi, safe='')}", timeout=REQUEST_TIMEOUT)
         if response.status_code == 404:
             return None
         response.raise_for_status()
@@ -274,6 +338,7 @@ def _crossref_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, An
                 "venue": venue,
                 "DOI": message.get("DOI", ""),
                 "URL": message.get("URL", ""),
+                "links": message.get("link", []),
                 "source": "crossref",
             }
     title = _clean_text(item.get("title"))
@@ -298,9 +363,64 @@ def _crossref_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, An
             "venue": venue_payload[0] if isinstance(venue_payload, list) and venue_payload else "",
             "DOI": found.get("DOI", ""),
             "URL": found.get("URL", ""),
+            "links": found.get("link", []),
             "source": "crossref",
         }
     return None
+
+
+def _unpaywall_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, Any] | None:
+    doi = _clean_doi(item.get("doi") or "")
+    if not doi or not settings.unpaywall_email:
+        return None
+    response = client.get(
+        f"https://api.unpaywall.org/v2/{doi}",
+        params={"email": settings.unpaywall_email},
+        timeout=REQUEST_TIMEOUT,
+    )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        return None
+    best = payload.get("best_oa_location") if isinstance(payload.get("best_oa_location"), dict) else {}
+    pdf_url = _clean_url(best.get("url_for_pdf") if isinstance(best, dict) else "")
+    landing_url = _clean_url(best.get("url") if isinstance(best, dict) else "")
+    links = []
+    if pdf_url:
+        links.append(legal_link("Open Access PDF", pdf_url, "pdf", "unpaywall"))
+    if landing_url:
+        links.append(legal_link("Open Access 页面", landing_url, "record", "unpaywall"))
+    return {
+        "title": _clean_text(payload.get("title")),
+        "doi": doi,
+        "url": landing_url,
+        "open_access_url": pdf_url,
+        "links": links,
+        "source": "unpaywall",
+    }
+
+
+def _merge_crossref_links(item: dict[str, Any], crossref_payload: dict[str, Any]) -> dict[str, Any]:
+    result = _merge_metadata(item, crossref_payload)
+    source_links = crossref_payload.get("links", [])
+    links = list(result.get("links") or [])
+    if isinstance(source_links, list):
+        for raw_link in source_links:
+            if not isinstance(raw_link, dict):
+                continue
+            url = _clean_url(raw_link.get("URL") or raw_link.get("url") or "")
+            content_type = _clean_text(raw_link.get("content-type") or raw_link.get("content_type") or "")
+            if not url:
+                continue
+            link_type = "pdf" if "pdf" in content_type.lower() or url.lower().endswith(".pdf") else "record"
+            label = "Crossref PDF" if link_type == "pdf" else "Crossref 链接"
+            links = _append_unique_link(links, legal_link(label, url, link_type, "crossref"))
+    result["links"] = links
+    result["open_access_url"] = result.get("open_access_url") or _first_pdf_url(links)
+    result["message"] = _link_message(str(result.get("open_access_url") or ""), links)
+    return result
 
 
 def _crossref_year(item: dict[str, Any]) -> int | None:
@@ -326,7 +446,11 @@ def references_response(
     started_at = time.perf_counter()
     safe_limit = max(1, min(int(limit or 30), 80))
     references = extract_references_from_paragraphs(paragraphs)[:safe_limit]
-    network_enabled = settings.related_papers_enable_network if enable_network is None else enable_network
+    network_enabled = (
+        settings.related_papers_enable_network or settings.scholarly_search_enable_network
+        if enable_network is None
+        else enable_network
+    )
     sources = ["parsed"]
     message = "已从 PDF 解析文本中保守提取参考文献；外部链接只来自 DOI、arXiv 或公开学术元数据。"
     if not references:
@@ -352,6 +476,7 @@ def references_response(
 
     enriched = []
     errors: list[str] = []
+    unpaywall_note = "" if settings.unpaywall_email else UNPAYWALL_NOT_CONFIGURED_MESSAGE
     with httpx.Client() as client:
         for item in references:
             current = item
@@ -366,15 +491,25 @@ def references_response(
                 if not current.get("open_access_url") and (current.get("doi") or current.get("title")):
                     crossref = _crossref_lookup(client, current)
                     if crossref:
-                        current = _merge_metadata(current, crossref)
+                        current = _merge_crossref_links(current, crossref)
                         sources.append("crossref")
             except (httpx.HTTPError, ValueError) as exc:
                 errors.append(f"Crossref: {type(exc).__name__}")
+            try:
+                if not current.get("open_access_url") and current.get("doi") and settings.unpaywall_email:
+                    unpaywall = _unpaywall_lookup(client, current)
+                    if unpaywall:
+                        current = _merge_metadata(current, unpaywall)
+                        sources.append("unpaywall")
+            except (httpx.HTTPError, ValueError) as exc:
+                errors.append(f"Unpaywall: {type(exc).__name__}")
             enriched.append(current)
 
     unique_sources = list(dict.fromkeys(sources))
     if errors:
         message = f"{message} 部分外部元数据查询失败：{'; '.join(errors[:3])}。"
+    if unpaywall_note:
+        message = f"{message} {unpaywall_note}"
     response = {
         "paper_id": paper_id,
         "ok": bool(enriched),
@@ -383,7 +518,7 @@ def references_response(
         "sources": unique_sources,
         "duration_seconds": round(time.perf_counter() - started_at, 3),
         "cached": False,
-        "source_url": f"https://scholar.google.com/scholar?q={quote_plus(references[0]['title'] or references[0]['raw'])}" if references else "",
+        "source_url": f"https://search.crossref.org/?q={quote_plus(references[0]['title'] or references[0]['raw'])}" if references else "",
     }
     _REFERENCE_METADATA_CACHE[cache_key] = response
     return response

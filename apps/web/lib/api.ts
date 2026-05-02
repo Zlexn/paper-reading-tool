@@ -135,7 +135,7 @@ export const api = {
       body: JSON.stringify({ question, top_k: 6 }),
     }),
   paperReferences: (paperId: string) => request<PaperReferencesResponse>(`/papers/${paperId}/references`),
-  assistant: (paperId: string, payload: { question: string; selected_text?: string; intent?: PaperAssistantIntent | "auto" }) =>
+  assistant: (paperId: string, payload: { question: string; selected_text?: string; intent?: PaperAssistantIntent | "auto"; limit?: number }) =>
     request<PaperAssistantResponse>(`/papers/${paperId}/assistant`, {
       method: "POST",
       body: JSON.stringify(payload),

@@ -30,7 +30,10 @@ from app.services.llm import (
 )
 from app.services.pdf_parser import ParsedPaper, parse_pdf
 from app.services.references import references_response
-from app.services.related_papers import search_related_papers as search_related_papers_for_detail
+from app.services.related_papers import (
+    search_external_scholarly as search_external_scholarly_sources,
+    search_related_papers as search_related_papers_for_detail,
+)
 from app.services.speech import speech_service
 from app.utils.text import build_match_query
 
@@ -65,6 +68,7 @@ ASSISTANT_INTENTS = {
     "contributions_limitations",
     "references_lookup",
     "related_papers",
+    "external_scholarly_search",
 }
 
 
@@ -1167,8 +1171,10 @@ def route_assistant_intent(question: str, intent: str = "auto") -> AssistantInte
     text = question.strip().lower()
     if re.search(r"参考文献|引用的论文|文中引用|下载链接|download links?|references?|bibliography", text, re.IGNORECASE):
         return "references_lookup"
-    if re.search(r"相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关研究|related papers?|similar papers?|related work|similar work|literature", text, re.IGNORECASE):
+    if re.search(r"相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关研究|类似方向|相似方向|同方向|推荐几篇|related papers?|similar papers?|related work|similar work|literature", text, re.IGNORECASE):
         return "related_papers"
+    if re.search(r"帮我搜|搜一下|检索|最新论文|经典论文|这个领域|这个方向|哪些改进|scholarly search|search (?:this )?(?:field|topic)|recent papers?|classic papers?", text, re.IGNORECASE):
+        return "external_scholarly_search"
     if re.search(r"总结|概括|主要讲了什么|summary|summari[sz]e|main idea|selected section|选中", text, re.IGNORECASE):
         return "paper_summary"
     if re.search(r"方法是什么|模型结构|怎么做|怎么做的|methodology|explain (?:the )?methods?|what (?:is|are) (?:the )?methods?|approach|model architecture|pipeline", text, re.IGNORECASE):
@@ -1226,7 +1232,7 @@ def _selected_context(selected_text: str) -> list[dict[str, Any]]:
 def _local_context_answer(intent: AssistantIntent, contexts: list[dict[str, Any]], paper: dict[str, Any]) -> dict[str, Any]:
     title = paper.get("title") or paper.get("original_filename") or "当前论文"
     if intent == "paper_summary":
-        lead = f"本地摘要：{title} 的完整生成式总结需要配置 DeepSeek；当前先给出可核查的论文片段线索。"
+        lead = f"本地摘要：{title} 的生成式整合总结需要配置 DeepSeek；当前先给出可核查的论文片段线索。"
     elif intent == "method_explanation":
         lead = "本地方法解释：DeepSeek 未配置，当前列出方法相关段落，避免编造流程细节。"
     elif intent == "contributions_limitations":
@@ -1250,6 +1256,14 @@ def _local_context_answer(intent: AssistantIntent, contexts: list[dict[str, Any]
         "contexts": contexts,
         "llm_step": None,
     }
+
+
+def _assistant_answer_with_sections(answer: str, heading: str = "论文内证据") -> str:
+    if not answer.strip():
+        return answer
+    if "论文内证据" in answer or "外部检索结果" in answer:
+        return answer
+    return f"{answer.strip()}\n\n{heading}：见下方证据卡片。"
 
 
 def _assistant_question_for_intent(intent: AssistantIntent, question: str, selected_text: str) -> str:
@@ -1297,38 +1311,66 @@ def _answer_assistant_contextual(
     return answer
 
 
-def paper_assistant(paper_id: str, question: str, selected_text: str = "", intent: str = "auto") -> dict[str, Any]:
+def _legal_link_counts(items: list[dict[str, Any]]) -> tuple[int, int]:
+    pdf_count = 0
+    link_count = 0
+    for item in items:
+        links = item.get("links", [])
+        if isinstance(links, list):
+            link_count += len([link for link in links if isinstance(link, dict) and link.get("url")])
+            pdf_count += len([link for link in links if isinstance(link, dict) and link.get("type") == "pdf" and link.get("url")])
+        elif item.get("url") or item.get("doi") or item.get("open_access_url"):
+            link_count += 1
+        if item.get("open_access_url"):
+            pdf_count += 1
+    return pdf_count, link_count
+
+
+def paper_assistant(paper_id: str, question: str, selected_text: str = "", intent: str = "auto", limit: int = 8) -> dict[str, Any]:
     ensure_paper_exists(paper_id)
     routed_intent = route_assistant_intent(question, intent)
+    safe_limit = max(1, min(int(limit or 8), 12))
     evidence: list[dict[str, Any]] = []
     references: list[dict[str, Any]] = []
     related_papers: list[dict[str, Any]] = []
+    external_results: list[dict[str, Any]] = []
     message = ""
     source_result: dict[str, Any] | None = None
     if routed_intent == "references_lookup":
-        source_result = get_paper_references(paper_id)
+        source_result = get_paper_references(paper_id, limit=max(safe_limit, 8))
         references = source_result["references"]
         message = source_result["message"]
+        pdf_count, link_count = _legal_link_counts(references)
         answer = (
-            f"已找到 {len(references)} 条可核查参考文献。"
+            f"已找到 {len(references)} 条可核查参考文献；其中 {pdf_count} 条带有可验证合法 PDF 链接，{link_count} 条带有 DOI/论文主页等合法访问入口。"
             if references
             else "未能从当前解析文本中可靠识别参考文献；我不会编造参考文献或下载链接。"
         )
         confidence = "medium" if references else "low"
     elif routed_intent == "related_papers":
-        source_result = search_related_papers(paper_id, query=question, limit=8)
+        source_result = search_related_papers(paper_id, query=question, limit=safe_limit)
         related_papers = source_result["papers"]
         message = source_result["message"]
         answer = (
-            f"外部相似论文检索返回 {len(related_papers)} 条结果，来源：{source_result['source']}。"
+            f"外部检索结果：找到 {len(related_papers)} 条相似论文，来源：{source_result['source']}。这些条目来自公开学术元数据源，未找到的字段不会补造。"
             if related_papers
             else source_result["message"]
         )
         confidence = "medium" if related_papers else "low"
+    elif routed_intent == "external_scholarly_search":
+        source_result = search_external_scholarly_sources(question, limit=safe_limit)
+        external_results = source_result["papers"]
+        message = source_result["message"]
+        answer = (
+            f"外部检索结果：找到 {len(external_results)} 条公开学术元数据记录，来源：{source_result['source']}。"
+            if external_results
+            else source_result["message"]
+        )
+        confidence = "medium" if external_results else "low"
     else:
         qa = _answer_assistant_contextual(paper_id, question, routed_intent, selected_text=selected_text)
         evidence = qa.get("contexts", [])
-        answer = qa.get("answer", "")
+        answer = _assistant_answer_with_sections(qa.get("answer", ""))
         confidence = qa.get("confidence", "low")
         message = "回答仅依据当前论文已解析文本；上下文不足时不会补造信息。"
         source_result = qa
@@ -1339,9 +1381,10 @@ def paper_assistant(paper_id: str, question: str, selected_text: str = "", inten
         "evidence": evidence,
         "references": references,
         "related_papers": related_papers,
+        "external_results": external_results,
         "message": message,
         "llm_step": source_result.get("llm_step") if isinstance(source_result, dict) else None,
-        "source": source_result.get("source") if isinstance(source_result, dict) else "",
+        "source": (source_result.get("source") or "local") if isinstance(source_result, dict) else "local",
         "duration_seconds": source_result.get("duration_seconds") if isinstance(source_result, dict) else None,
         "cached": source_result.get("cached") if isinstance(source_result, dict) else False,
     }
@@ -1448,7 +1491,7 @@ def run_selected_text_speech_practice(reference_text: str, audio_path: Path) -> 
             "extra_words": [],
             "substitutions": [],
             "feedback": [
-                "当前本地语音评分模块不可用或未安装；可先进行朗读练习。若要启用评分，请运行 ./scripts/setup_speech_local.sh --install；如需预先下载小模型，再追加 --download-small-model。"
+                "当前本地语音评分模块不可用或未安装；可先进行朗读练习。若要启用评分，请运行 ./scripts/setup_speech_local.sh --install，并确认 ffmpeg 可用；如需预先下载小模型，再追加 --download-small-model。"
             ],
         }
     report = speech_service.analyze(audio_path, reference_text)
@@ -1468,4 +1511,7 @@ def get_capabilities() -> dict[str, Any]:
     return {
         "deepseek_configured": llm_client.is_configured(),
         **speech_service.capabilities(),
+        "related_papers_network_enabled": settings.related_papers_enable_network,
+        "scholarly_search_network_enabled": settings.scholarly_search_enable_network,
+        "unpaywall_configured": bool(settings.unpaywall_email),
     }

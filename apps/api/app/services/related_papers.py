@@ -14,7 +14,10 @@ from app.config import settings
 
 UNAVAILABLE_MESSAGE = "外部文献检索当前不可用；系统不会根据当前 PDF 猜测或编造相似论文。"
 WEAK_METADATA_MESSAGE = "当前论文元数据不足，无法可靠检索相似论文。请确认 PDF 标题/摘要解析正常。"
-NETWORK_DISABLED_MESSAGE = "外部文献检索默认处于离线回归模式；启用网络后可检索 Semantic Scholar、arXiv 和 Crossref。"
+NETWORK_DISABLED_MESSAGE = (
+    "外部文献检索默认处于离线回归模式；启用 RELATED_PAPERS_ENABLE_NETWORK=true "
+    "或 SCHOLARLY_SEARCH_ENABLE_NETWORK=true 后可检索 Semantic Scholar、arXiv 和 Crossref。"
+)
 REQUEST_TIMEOUT = httpx.Timeout(timeout=10.0, connect=4.0, read=10.0, write=4.0, pool=4.0)
 
 
@@ -83,16 +86,27 @@ def extract_metadata(paper: dict[str, Any]) -> PaperMetadata:
     paragraph_list = paragraphs if isinstance(paragraphs, list) else []
     title = _clean_text(paper.get("title"))
     original_filename = _clean_text(paper.get("original_filename"))
+    joined_text = "\n".join(_clean_text(item.get("original_text")) for item in paragraph_list[:40] if isinstance(item, dict))
     return PaperMetadata(
         paper_id=_clean_text(paper.get("id")),
         title=title,
         authors=_split_authors(paper.get("authors")),
         abstract=_first_abstract(paragraph_list),
-        doi="",
-        arxiv_id="",
+        doi=_extract_doi(joined_text),
+        arxiv_id=_extract_arxiv_id(joined_text),
         keywords=[],
         original_filename=original_filename,
     )
+
+
+def _extract_doi(text: str) -> str:
+    match = re.search(r"\b(?:doi:\s*)?(10\.\d{4,9}/[^\s\"<>]+)", text, re.IGNORECASE)
+    return _clean_text(match.group(1)).rstrip(".,;)") if match else ""
+
+
+def _extract_arxiv_id(text: str) -> str:
+    match = re.search(r"\b(?:arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?)\b", text, re.IGNORECASE)
+    return _clean_text(match.group(1)).rstrip(".,;)") if match else ""
 
 
 def metadata_is_searchable(metadata: PaperMetadata) -> bool:
@@ -111,7 +125,7 @@ def _search_query(metadata: PaperMetadata, query: str | None) -> str:
 def _looks_like_related_paper_question(query: str) -> bool:
     return bool(
         re.search(
-            r"相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关(的)?文献|还有哪些论文|相关研究|related papers?|similar papers?|related work|literature",
+            r"相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关(的)?文献|类似方向|相似方向|同方向|还有哪些论文|推荐几篇|相关研究|related papers?|similar papers?|related work|literature",
             query,
             re.IGNORECASE,
         )
@@ -136,6 +150,8 @@ def _semantic_result(item: dict[str, Any]) -> dict[str, Any] | None:
     open_access_pdf = item.get("openAccessPdf") if isinstance(item.get("openAccessPdf"), dict) else {}
     pdf_url = _clean_text(open_access_pdf.get("url")) if isinstance(open_access_pdf, dict) else ""
     url = _clean_text(item.get("url")) or pdf_url
+    external_ids = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}
+    doi = _clean_text(external_ids.get("DOI") if isinstance(external_ids, dict) else "")
     return {
         "id": _clean_text(item.get("paperId")),
         "title": title,
@@ -145,14 +161,15 @@ def _semantic_result(item: dict[str, Any]) -> dict[str, Any] | None:
         "url": url,
         "abstract": _clean_text(item.get("abstract")),
         "citation_count": item.get("citationCount") if isinstance(item.get("citationCount"), int) else None,
-        "doi": "",
+        "doi": doi,
+        "open_access_pdf": pdf_url,
         "source": "semantic_scholar",
         "reason": "",
     }
 
 
 def _semantic_search(client: httpx.Client, query: str, limit: int) -> tuple[list[dict[str, Any]], str]:
-    fields = "paperId,title,authors,year,venue,url,abstract,citationCount,openAccessPdf"
+    fields = "paperId,title,authors,year,venue,url,abstract,citationCount,openAccessPdf,externalIds"
     response = client.get(
         "https://api.semanticscholar.org/graph/v1/paper/search",
         params={"query": query, "limit": min(max(limit, 1), 20), "fields": fields},
@@ -174,7 +191,7 @@ def _semantic_search(client: httpx.Client, query: str, limit: int) -> tuple[list
 
 
 def _semantic_recommendations(client: httpx.Client, semantic_id: str, limit: int) -> list[dict[str, Any]]:
-    fields = "paperId,title,authors,year,venue,url,abstract,citationCount,openAccessPdf"
+    fields = "paperId,title,authors,year,venue,url,abstract,citationCount,openAccessPdf,externalIds"
     response = client.get(
         f"https://api.semanticscholar.org/recommendations/v1/papers/forpaper/{semantic_id}",
         params={"limit": min(max(limit, 1), 20), "fields": fields},
@@ -225,6 +242,7 @@ def _arxiv_search(client: httpx.Client, query: str, limit: int) -> list[dict[str
                 "abstract": _clean_text(entry.findtext("atom:summary", default="", namespaces=ns)),
                 "citation_count": None,
                 "doi": _clean_text(entry.findtext("arxiv:doi", default="", namespaces=ns)),
+                "open_access_pdf": _arxiv_pdf_url(_clean_text(entry.findtext("atom:id", default="", namespaces=ns))),
                 "source": "arxiv",
                 "reason": "",
             }
@@ -239,11 +257,12 @@ def _crossref_search(client: httpx.Client, query: str, limit: int) -> list[dict[
             "title",
             "author",
             "published-print",
-            "published-online",
-            "container-title",
-            "URL",
-            "is-referenced-by-count",
-            "abstract",
+                "published-online",
+                "container-title",
+                "URL",
+                "link",
+                "is-referenced-by-count",
+                "abstract",
         ]
     )
     response = client.get(
@@ -287,11 +306,33 @@ def _crossref_search(client: httpx.Client, query: str, limit: int) -> list[dict[
                 "abstract": _clean_text(re.sub(r"<[^>]+>", "", str(item.get("abstract", "")))),
                 "citation_count": item.get("is-referenced-by-count") if isinstance(item.get("is-referenced-by-count"), int) else None,
                 "doi": _clean_text(item.get("DOI")),
+                "open_access_pdf": _crossref_pdf_link(item),
                 "source": "crossref",
                 "reason": "",
             }
         )
     return papers
+
+
+def _arxiv_pdf_url(entry_id: str) -> str:
+    match = re.search(r"arxiv\.org/abs/([^/?#]+)", entry_id)
+    if not match:
+        return ""
+    return f"https://arxiv.org/pdf/{match.group(1)}"
+
+
+def _crossref_pdf_link(item: dict[str, Any]) -> str:
+    links = item.get("link", [])
+    if not isinstance(links, list):
+        return ""
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        url = _clean_text(link.get("URL") or link.get("url"))
+        content_type = _clean_text(link.get("content-type") or link.get("content_type")).lower()
+        if url and ("pdf" in content_type or url.lower().endswith(".pdf")):
+            return url
+    return ""
 
 
 def _crossref_year(item: dict[str, Any]) -> int | None:
@@ -320,6 +361,7 @@ def _dedupe_and_explain(papers: list[dict[str, Any]], metadata: PaperMetadata, l
         source = _clean_text(paper.get("source")) or "external"
         paper["reason"] = _related_reason(paper, metadata)
         paper["source"] = source
+        paper["open_access_pdf"] = _clean_text(paper.get("open_access_pdf"))
         results.append(paper)
         if len(results) >= limit:
             break
@@ -341,6 +383,70 @@ def _related_reason(paper: dict[str, Any], metadata: PaperMetadata) -> str:
     return "；".join(bits) + "。"
 
 
+def search_external_scholarly(
+    query: str,
+    limit: int = 8,
+    enable_network: bool | None = None,
+) -> dict[str, Any]:
+    started_at = time.perf_counter()
+    safe_limit = max(1, min(int(limit or 8), 12))
+    search_query = _clean_text(query)
+    if not search_query:
+        return {
+            **unavailable_response("", "", "请提供要检索的研究方向或关键词；系统不会凭空生成论文列表。"),
+            "duration_seconds": round(time.perf_counter() - started_at, 3),
+        }
+    network_enabled = settings.scholarly_search_enable_network if enable_network is None else enable_network
+    if not network_enabled:
+        return {
+            **unavailable_response("", search_query, NETWORK_DISABLED_MESSAGE),
+            "duration_seconds": round(time.perf_counter() - started_at, 3),
+        }
+
+    cache_key = ("external", search_query.casefold(), safe_limit)
+    cached = _CACHE.get(cache_key)
+    if cached:
+        return {**cached, "cached": True}
+
+    errors: list[str] = []
+    metadata = PaperMetadata("", search_query, [], "", "", "", [], "")
+    with httpx.Client() as client:
+        try:
+            papers = _dedupe_and_explain(_semantic_search(client, search_query, safe_limit + 3)[0], metadata, safe_limit)
+            if papers:
+                response = _ok_response("semantic_scholar", papers, search_query, f"https://www.semanticscholar.org/search?q={quote_plus(search_query)}", started_at)
+                _CACHE[cache_key] = response
+                return response
+        except (httpx.HTTPError, ValueError, ElementTree.ParseError) as exc:
+            errors.append(f"Semantic Scholar: {type(exc).__name__}")
+
+        try:
+            papers = _dedupe_and_explain(_arxiv_search(client, search_query, safe_limit + 3), metadata, safe_limit)
+            if papers:
+                response = _ok_response("arxiv", papers, search_query, "https://arxiv.org/search/?query=" + quote_plus(search_query), started_at)
+                _CACHE[cache_key] = response
+                return response
+        except (httpx.HTTPError, ValueError, ElementTree.ParseError) as exc:
+            errors.append(f"arXiv: {type(exc).__name__}")
+
+        try:
+            papers = _dedupe_and_explain(_crossref_search(client, search_query, safe_limit + 3), metadata, safe_limit)
+            if papers:
+                response = _ok_response("crossref", papers, search_query, "https://search.crossref.org/?q=" + quote_plus(search_query), started_at)
+                _CACHE[cache_key] = response
+                return response
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"Crossref: {type(exc).__name__}")
+
+    message = UNAVAILABLE_MESSAGE
+    if errors:
+        message = f"{UNAVAILABLE_MESSAGE} 最近一次错误：{'; '.join(errors[:3])}。"
+    return {
+        **unavailable_response("", search_query, message),
+        "duration_seconds": round(time.perf_counter() - started_at, 3),
+    }
+
+
 _CACHE: dict[tuple[str, str, int], dict[str, Any]] = {}
 
 
@@ -359,7 +465,11 @@ def search_related_papers(
             **unavailable_response(metadata.paper_id, search_query, WEAK_METADATA_MESSAGE),
             "duration_seconds": round(time.perf_counter() - started_at, 3),
         }
-    network_enabled = settings.related_papers_enable_network if enable_network is None else enable_network
+    network_enabled = (
+        settings.related_papers_enable_network or settings.scholarly_search_enable_network
+        if enable_network is None
+        else enable_network
+    )
     if not network_enabled:
         return {
             **unavailable_response(metadata.paper_id, search_query, NETWORK_DISABLED_MESSAGE),

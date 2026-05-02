@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+import importlib.util
+import shutil
 
 from app.config import settings
 from app.utils.text import align_tokens
@@ -25,11 +27,24 @@ class FasterWhisperAdapter(SpeechTranscriberAdapter):
         self.model_size = model_size
 
     def is_available(self) -> bool:
-        try:
-            import faster_whisper  # noqa: F401
-        except ImportError:
-            return False
-        return True
+        return importlib.util.find_spec("faster_whisper") is not None and shutil.which("ffmpeg") is not None
+
+    def dependency_status(self) -> dict[str, object]:
+        faster_whisper_available = importlib.util.find_spec("faster_whisper") is not None
+        ffmpeg_path = shutil.which("ffmpeg") or ""
+        return {
+            "faster_whisper_available": faster_whisper_available,
+            "ffmpeg_available": bool(ffmpeg_path),
+            "ffmpeg_path": ffmpeg_path,
+            "model_size": self.model_size,
+            "setup_command": "./scripts/setup_speech_local.sh --install",
+            "download_small_model_command": "./scripts/setup_speech_local.sh --install --download-small-model",
+            "message": (
+                "本地语音评分可用。"
+                if faster_whisper_available and ffmpeg_path
+                else "本地语音评分未安装，请运行 ./scripts/setup_speech_local.sh --install；如需预先下载小模型，再追加 --download-small-model。"
+            ),
+        }
 
     @lru_cache(maxsize=1)
     def _load_model(self):
@@ -82,15 +97,15 @@ class SpeechPracticeService:
 
     def capabilities(self) -> dict[str, bool]:
         return {
-            "faster_whisper_available": self.transcriber.is_available(),
+            **self.transcriber.dependency_status(),
             "azure_pronunciation_enabled": self.azure_adapter.is_enabled(),
         }
 
     def analyze(self, audio_path: Path, reference_text: str) -> SpeechPracticeReport:
         if not self.transcriber.is_available():
             raise SpeechAdapterError(
-                "本地语音评分模块不可用或未安装。请运行 ./scripts/setup_speech_local.sh --install 安装 faster-whisper；"
-                "如需预先下载小模型，再追加 --download-small-model。"
+                "本地语音评分模块不可用或未安装。请运行 ./scripts/setup_speech_local.sh --install 安装 faster-whisper，"
+                "并确认 ffmpeg 可用；如需预先下载小模型，再追加 --download-small-model。"
             )
         transcript = self.transcriber.transcribe(audio_path)
         alignment = align_tokens(reference_text, transcript)

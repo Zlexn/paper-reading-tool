@@ -72,6 +72,7 @@ class PaperAssistantRequest(BaseModel):
     question: str
     selected_text: str = ""
     intent: str = "auto"
+    limit: int = 8
 
 
 class ReviewTranslationRequest(BaseModel):
@@ -325,6 +326,7 @@ async def paper_assistant_route(paper_id: str, request: PaperAssistantRequest) -
             question=request.question,
             selected_text=request.selected_text,
             intent=request.intent,
+            limit=request.limit,
         )
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paper not found") from exc

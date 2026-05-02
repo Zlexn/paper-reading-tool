@@ -170,16 +170,6 @@ function selectionAnchorFromRange(range: Range, event: MouseEvent): { x: number;
   };
 }
 
-function wheelDeltaPixels(event: WheelEvent, root: Element): number {
-  if (event.deltaMode === 1) {
-    return event.deltaY * 16;
-  }
-  if (event.deltaMode === 2) {
-    return event.deltaY * root.clientHeight;
-  }
-  return event.deltaY;
-}
-
 const PdfPage = memo(function PdfPage({ pageNumber, width }: { pageNumber: number; width: number }) {
   return (
     <div className="pdf-page-shell">
@@ -331,7 +321,7 @@ export function PdfReader({ fileUrl, paperStatus, onSelection, onReaderScroll }:
         }
       },
       {
-        root: readerRef.current?.closest('[data-reader-scroll-root="true"]') ?? null,
+        root: null,
         rootMargin: '900px 0px',
       }
     );
@@ -350,48 +340,11 @@ export function PdfReader({ fileUrl, paperStatus, onSelection, onReaderScroll }:
   }, []);
 
   useEffect(() => {
-    const element = readerRef.current;
-    if (!element) {
+    if (!onReaderScroll) {
       return;
     }
-    const pdfElement = element;
-    function handleWheel(event: WheelEvent) {
-      if (event.ctrlKey || Math.abs(event.deltaY) < Math.abs(event.deltaX)) {
-        return;
-      }
-      const scrollRoot = pdfElement.closest('[data-reader-scroll-root="true"]') as HTMLElement | null;
-      if (!scrollRoot) {
-        return;
-      }
-      const maxScrollTop = scrollRoot.scrollHeight - scrollRoot.clientHeight;
-      if (maxScrollTop <= 0) {
-        return;
-      }
-      const currentScrollTop = scrollRoot.scrollTop;
-      const deltaY = wheelDeltaPixels(event, scrollRoot);
-      const nextScrollTop = Math.max(0, Math.min(maxScrollTop, currentScrollTop + deltaY));
-      const canScrollInDirection = deltaY > 0 ? currentScrollTop < maxScrollTop : currentScrollTop > 0;
-      if (!canScrollInDirection || nextScrollTop === currentScrollTop) {
-        return;
-      }
-      window.requestAnimationFrame(() => {
-        if (Math.abs(scrollRoot.scrollTop - currentScrollTop) > 0.5) {
-          return;
-        }
-        scrollRoot.scrollTop = nextScrollTop;
-      });
-    }
-    element.addEventListener('wheel', handleWheel, { capture: true, passive: true });
-    return () => element.removeEventListener('wheel', handleWheel, { capture: true });
-  }, []);
-
-  useEffect(() => {
-    const scrollRoot = readerRef.current?.closest('[data-reader-scroll-root="true"]');
-    if (!scrollRoot || !onReaderScroll) {
-      return;
-    }
-    scrollRoot.addEventListener('scroll', onReaderScroll, { passive: true });
-    return () => scrollRoot.removeEventListener('scroll', onReaderScroll);
+    window.addEventListener('scroll', onReaderScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onReaderScroll);
   }, [onReaderScroll]);
 
   const renderedPages = Math.min(pageCount, visiblePages);

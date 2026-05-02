@@ -1,7 +1,15 @@
 export type Capabilities = {
   deepseek_configured: boolean;
   faster_whisper_available: boolean;
+  ffmpeg_available?: boolean;
+  model_size?: string;
+  setup_command?: string;
+  download_small_model_command?: string;
+  message?: string;
   azure_pronunciation_enabled: boolean;
+  related_papers_network_enabled?: boolean;
+  scholarly_search_network_enabled?: boolean;
+  unpaywall_configured?: boolean;
 };
 
 export type TranslationOverview = {
@@ -171,6 +179,7 @@ export type RelatedPaperSearchResult = {
   source: string;
   citation_count: number | null;
   doi: string;
+  open_access_pdf: string;
 };
 
 export type RelatedPaperSearchResponse = {
@@ -194,7 +203,13 @@ export type PaperReference = {
   arxiv_id: string;
   url: string;
   open_access_url: string;
-  source: "parsed" | "crossref" | "arxiv" | "semantic_scholar";
+  links: Array<{
+    label: string;
+    url: string;
+    type: "doi" | "pdf" | "record" | string;
+    source: string;
+  }>;
+  source: "parsed" | "crossref" | "arxiv" | "semantic_scholar" | "unpaywall";
   message: string;
 };
 
@@ -215,7 +230,8 @@ export type PaperAssistantIntent =
   | "method_explanation"
   | "contributions_limitations"
   | "references_lookup"
-  | "related_papers";
+  | "related_papers"
+  | "external_scholarly_search";
 
 export type PaperAssistantResponse = {
   intent: PaperAssistantIntent;
@@ -224,6 +240,7 @@ export type PaperAssistantResponse = {
   evidence: QaResponse["contexts"];
   references: PaperReference[];
   related_papers: RelatedPaperSearchResult[];
+  external_results: RelatedPaperSearchResult[];
   message: string;
   llm_step: LlmStepMeta | null;
   source: string;

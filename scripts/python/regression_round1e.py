@@ -154,8 +154,9 @@ def main() -> None:
     qa = answer_question(paper_id, "What does the method validate?", top_k=3)
     related = search_related_papers(paper_id, query="这个论文相似的论文还有哪些？", limit=5, enable_network=False)
     references = get_paper_references(paper_id, enable_network=False)
-    assistant_related = paper_assistant(paper_id, "相似论文", intent="auto")
+    assistant_related = paper_assistant(paper_id, "给我推荐几篇跟这个文章类似方向的内容", intent="auto")
     assistant_references = paper_assistant(paper_id, "参考文献下载链接", intent="auto")
+    assistant_external = paper_assistant(paper_id, "帮我搜一下这个领域最新论文", intent="auto")
     assistant_summary = paper_assistant(paper_id, "总结这篇论文", intent="auto")
     assistant_method = paper_assistant(paper_id, "这篇论文的方法是什么？", intent="auto")
     assistant_limits = paper_assistant(paper_id, "这篇论文的贡献和不足是什么？", intent="auto")
@@ -182,6 +183,9 @@ def main() -> None:
         "assistant_related_count": len(assistant_related["related_papers"]),
         "assistant_references_intent": assistant_references["intent"],
         "assistant_references_count": len(assistant_references["references"]),
+        "assistant_external_intent": assistant_external["intent"],
+        "assistant_external_count": len(assistant_external["external_results"]),
+        "assistant_external_message": assistant_external["message"],
         "assistant_summary_intent": assistant_summary["intent"],
         "assistant_summary_evidence_count": len(assistant_summary["evidence"]),
         "assistant_method_intent": assistant_method["intent"],
@@ -190,8 +194,9 @@ def main() -> None:
         "assistant_limits_evidence_count": len(assistant_limits["evidence"]),
         "assistant_ordinary_intent": assistant_ordinary["intent"],
         "assistant_ordinary_evidence_count": len(assistant_ordinary["evidence"]),
-        "intent_related_direct": route_assistant_intent("相似论文", "auto"),
+        "intent_related_direct": route_assistant_intent("给我推荐几篇跟这个文章类似方向的内容", "auto"),
         "intent_references_direct": route_assistant_intent("参考文献下载链接", "auto"),
+        "intent_external_direct": route_assistant_intent("帮我搜一下这个领域最新论文", "auto"),
         "review_prompt_requires_chinese": "Simplified Chinese" in review_prompt and "MUST" in review_prompt and "中文" in review_prompt,
         "glossary_count": len(detail_after["glossary"]),
         "glossary_lock_update_attempted": bool(first_glossary_id),
@@ -242,6 +247,12 @@ def main() -> None:
         raise RuntimeError("Expected no fabricated related papers in assistant offline path")
     if checks["assistant_references_intent"] != "references_lookup":
         raise RuntimeError("Expected assistant to route reference download query to references_lookup")
+    if checks["assistant_external_intent"] != "external_scholarly_search":
+        raise RuntimeError("Expected assistant to route broad scholarly search query to external_scholarly_search")
+    if checks["assistant_external_count"] != 0:
+        raise RuntimeError("Expected no fabricated external scholarly search papers in no-network regression")
+    if "离线" not in checks["assistant_external_message"] and "不会" not in checks["assistant_external_message"]:
+        raise RuntimeError("Expected clean no-network external scholarly search message")
     if checks["assistant_summary_intent"] != "paper_summary" or checks["assistant_summary_evidence_count"] < 1:
         raise RuntimeError("Expected assistant summary route to include evidence")
     if checks["assistant_method_intent"] != "method_explanation" or checks["assistant_method_evidence_count"] < 1:
@@ -252,7 +263,11 @@ def main() -> None:
         raise RuntimeError("Expected ordinary assistant question to preserve grounded QA route")
     if checks["assistant_ordinary_evidence_count"] < 1:
         raise RuntimeError("Expected ordinary assistant QA to include evidence contexts")
-    if checks["intent_related_direct"] != "related_papers" or checks["intent_references_direct"] != "references_lookup":
+    if (
+        checks["intent_related_direct"] != "related_papers"
+        or checks["intent_references_direct"] != "references_lookup"
+        or checks["intent_external_direct"] != "external_scholarly_search"
+    ):
         raise RuntimeError("Expected direct intent router checks to pass")
     if not checks["review_prompt_requires_chinese"]:
         raise RuntimeError("Expected review prompt to require Simplified Chinese feedback")

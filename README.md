@@ -131,6 +131,8 @@ Check current status:
 ./scripts/setup_speech_local.sh
 ```
 
+This reports whether `faster-whisper` is importable, whether `ffmpeg` is on PATH, whether a small model cache is visible, and the exact install commands.
+
 Install the CPU-compatible local dependency into `.local/api_deps`:
 
 ```bash
@@ -143,7 +145,30 @@ Pre-download the small model only when you explicitly want the model cached loca
 ./scripts/setup_speech_local.sh --install --download-small-model
 ```
 
+Windows PowerShell wrappers delegate to the same WSL setup path:
+
+```powershell
+.\scripts\windows\setup_speech_local.ps1 -Install
+.\scripts\windows\setup_speech_local.ps1 -Install -DownloadSmallModel
+```
+
 The selected-text pronunciation UI uses real-time recording only and does not expose audio file upload. Scores are approximate transcript-similarity feedback, not professional phoneme-level pronunciation assessment.
+
+### Paper assistant and legal scholarly search
+
+The right sidebar calls `POST /papers/{paper_id}/assistant` and routes Chinese questions into grounded paper QA, summary, method explanation, contribution/limitation analysis, reference lookup, related-paper lookup, or broader scholarly search.
+
+Offline regression mode is the default. In that mode, related-paper and external scholarly search return a clear Chinese unavailable message and no fabricated papers.
+
+To enable public metadata lookup in normal local use:
+
+```bash
+RELATED_PAPERS_ENABLE_NETWORK=true
+SCHOLARLY_SEARCH_ENABLE_NETWORK=true
+UNPAYWALL_EMAIL=you@example.com
+```
+
+Legal link discovery uses DOI resolver links, arXiv abs/PDF links, Semantic Scholar records/openAccessPdf, Crossref metadata links, and Unpaywall open-access locations when an email is configured. It does not use piracy sources and does not claim a PDF exists unless a legal metadata source provides one.
 
 ### Run full demo workflow
 
@@ -232,7 +257,9 @@ From [`.env.example`](/mnt/c/Users/张乐航/Desktop/英文学习软件/.env.exa
 - `AUTO_TRANSLATE_ON_INGEST`: auto-run translation after parsing if DeepSeek is configured
 - `WHISPER_MODEL_SIZE`: local whisper model size, default `base`
 - `RELATED_PAPERS_ENABLE_NETWORK`: disabled by default; enables Semantic Scholar/arXiv/Crossref metadata lookup for related papers and reference links
+- `SCHOLARLY_SEARCH_ENABLE_NETWORK`: disabled by default; enables broader assistant scholarly search
 - `SEMANTIC_SCHOLAR_API_KEY`: optional key for Semantic Scholar rate limits; not required for offline validation
+- `UNPAYWALL_EMAIL`: optional email for Unpaywall legal open-access lookup; leave empty to skip Unpaywall
 - `ENABLE_AZURE_PRONUNCIATION`: reserved for future work, should stay `false` in Round 1
 
 ## Current limitations

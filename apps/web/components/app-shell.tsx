@@ -89,6 +89,7 @@ function assistantIntentLabel(intent: PaperAssistantIntent): string {
   if (intent === 'contributions_limitations') return '贡献与不足';
   if (intent === 'references_lookup') return '参考文献';
   if (intent === 'related_papers') return '相似论文';
+  if (intent === 'external_scholarly_search') return '外部检索';
   return '论文问答';
 }
 
@@ -113,6 +114,7 @@ const QA_QUICK_ACTIONS: Array<{ label: string; question: string; intent: PaperAs
   { label: '贡献与不足', question: '这篇论文的贡献和不足是什么？', intent: 'contributions_limitations' },
   { label: '参考文献/下载链接', question: '找到文中参考文献并提供下载链接', intent: 'references_lookup' },
   { label: '相似论文', question: '这个论文相似的论文还有哪些？', intent: 'related_papers' },
+  { label: '搜索这个方向', question: '帮我搜一下这个领域最新论文', intent: 'external_scholarly_search' },
 ];
 
 function dragPoint(event: ReactPointerEvent<HTMLElement>): { x: number; y: number } {
@@ -597,6 +599,7 @@ export function AppShell() {
         question: trimmedQuestion,
         selected_text: qaPreferSelection && selectedText ? selectedText : '',
         intent,
+        limit: 8,
       });
       setAssistantResult(result);
       const detail = result.llm_step
@@ -1013,12 +1016,23 @@ export function AppShell() {
                         </p>
                         {reference.title ? <p>{reference.raw}</p> : null}
                         <div className="inline-actions">
-                          {reference.open_access_url ? (
+                          {reference.links.map((link, linkIndex) => (
+                            <a
+                              key={`${link.url}-${linkIndex}`}
+                              href={link.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-link"
+                            >
+                              {link.label}
+                            </a>
+                          ))}
+                          {reference.links.length === 0 && reference.open_access_url ? (
                             <a href={reference.open_access_url} target="_blank" rel="noreferrer" className="text-link">
                               打开公开 PDF
                             </a>
                           ) : null}
-                          {reference.url ? (
+                          {reference.links.length === 0 && reference.url ? (
                             <a href={reference.url} target="_blank" rel="noreferrer" className="text-link">
                               打开论文记录
                             </a>
@@ -1049,6 +1063,40 @@ export function AppShell() {
                               打开论文记录
                             </a>
                           ) : null}
+                          {paper.open_access_pdf ? (
+                            <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link">
+                              打开公开 PDF
+                            </a>
+                          ) : null}
+                          {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
+                          <span className="inline-meta">来源 {paper.source}</span>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+
+                {assistantResult.external_results.length > 0 ? (
+                  <div className="citation-list">
+                    {assistantResult.external_results.map((paper) => (
+                      <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
+                        <strong>{paper.title}</strong>
+                        <p className="muted">
+                          {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                        </p>
+                        <p>{paper.reason}</p>
+                        {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
+                        <div className="inline-actions">
+                          {paper.url ? (
+                            <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
+                              打开论文记录
+                            </a>
+                          ) : null}
+                          {paper.open_access_pdf ? (
+                            <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link">
+                              打开公开 PDF
+                            </a>
+                          ) : null}
                           {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
                           <span className="inline-meta">来源 {paper.source}</span>
                         </div>
@@ -1069,7 +1117,10 @@ export function AppShell() {
                   </div>
                 ) : null}
 
-                {assistantResult.references.length === 0 && assistantResult.related_papers.length === 0 && assistantResult.evidence.length === 0 ? (
+                {assistantResult.references.length === 0 &&
+                assistantResult.related_papers.length === 0 &&
+                assistantResult.external_results.length === 0 &&
+                assistantResult.evidence.length === 0 ? (
                   <p className="empty-hint">没有可展示的证据条目；系统没有补造外部论文或链接。</p>
                 ) : null}
               </div>
@@ -1443,9 +1494,12 @@ export function AppShell() {
               {recordingSupported
                 ? '请直接录音朗读当前选中文本，停止后提交分析。'
                 : '当前浏览器不支持实时录音，因此暂时无法进行朗读训练。'}
-              {capabilities?.faster_whisper_available
-                ? ' 本地语音识别可用。'
-                : ' 当前本地语音评分模块不可用或未安装；可先进行朗读练习，评分将在语音模块启用后可用。'}
+              {capabilities?.faster_whisper_available && capabilities?.ffmpeg_available
+                ? ' 本地语音评分可用。'
+                : ` 当前本地语音评分模块不可用或未安装；可先进行朗读练习。请运行 ${capabilities?.setup_command || './scripts/setup_speech_local.sh --install'}。`}
+              {capabilities?.faster_whisper_available && capabilities.ffmpeg_available === false
+                ? ' 还需要安装或启用 ffmpeg。'
+                : ''}
             </p>
             <div className="inline-actions">
               <button
