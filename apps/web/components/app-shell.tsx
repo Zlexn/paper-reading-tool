@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/lib/api';
@@ -12,10 +13,19 @@ import {
   PaperSummary,
   QaResponse,
   SelectedTextExplainResponse,
+  SelectedTextSpeechPracticeReport,
   SelectedTextReviewResponse,
   SelectedTextTranslateResponse,
   SpeechPracticeReport,
 } from '@/lib/types';
+
+const PdfReader = dynamic(
+  () => import('@/components/pdf-reader').then((module) => module.PdfReader),
+  {
+    ssr: false,
+    loading: () => <div className="pdf-loading">正在加载 PDF 阅读器…</div>,
+  }
+);
 
 function formatTime(value: string): string {
   if (!value) {
@@ -61,6 +71,7 @@ export function AppShell() {
   const [selectedTextExplain, setSelectedTextExplain] = useState<SelectedTextExplainResponse | null>(null);
   const [selectedTextTranslate, setSelectedTextTranslate] = useState<SelectedTextTranslateResponse | null>(null);
   const [selectedTextReview, setSelectedTextReview] = useState<SelectedTextReviewResponse | null>(null);
+  const [selectedTextSpeech, setSelectedTextSpeech] = useState<SelectedTextSpeechPracticeReport | null>(null);
   const [selectionReviewDraft, setSelectionReviewDraft] = useState('');
   const [speechReport, setSpeechReport] = useState<SpeechPracticeReport | null>(null);
   const [speechFile, setSpeechFile] = useState<File | null>(null);
@@ -72,6 +83,8 @@ export function AppShell() {
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [selectionPopover, setSelectionPopover] = useState<{ x: number; y: number } | null>(null);
+  const [qaCollapsed, setQaCollapsed] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -172,7 +185,9 @@ export function AppShell() {
     setSelectedTextExplain(null);
     setSelectedTextTranslate(null);
     setSelectedTextReview(null);
+    setSelectedTextSpeech(null);
     setSelectionReviewDraft('');
+    setSelectionPopover(null);
   }, [selectedPaperId, selectedParagraph?.id]);
 
   useEffect(() => {
@@ -311,13 +326,20 @@ export function AppShell() {
     });
   }
 
-  function captureSelection() {
+  function captureSelection(text?: string, rect?: { x: number; y: number } | null) {
     const selection = window.getSelection();
-    const text = selection?.toString().trim() ?? '';
+    const selected = text ?? selection?.toString().trim() ?? '';
+    const rangeRect = rect ?? (selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : null);
+    const popover = rangeRect ? { x: rangeRect.x, y: rangeRect.y } : null;
+    if (!selected) {
+      return;
+    }
+    setSelectionPopover(popover);
+    setSelectedTextSpeech(null);
     if (!text) {
       return;
     }
-    setSelectedText(text);
+    setSelectedText(selected);
     setSelectedTextExplain(null);
     setSelectedTextTranslate(null);
     setSelectedTextReview(null);
@@ -373,7 +395,7 @@ export function AppShell() {
 
   async function handleSpeechPractice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedParagraph || !speechFile) {
+    if (!selectedText || !speechFile) {
       setError('请先选择音频文件');
       return;
     }
@@ -381,9 +403,9 @@ export function AppShell() {
       const formData = new FormData();
       formData.append('audio', speechFile);
       formData.append('source', 'upload');
-      const result = await api.speechPractice(selectedParagraph.id, formData);
-      setSpeechReport(result);
-      setNotice('朗读练习报告已生成。');
+      const result = await api.selectedTextSpeechPractice(selectedText, formData);
+      setSelectedTextSpeech(result);
+      setNotice('所选文本朗读分析已生成。');
     });
   }
 
@@ -589,12 +611,10 @@ export function AppShell() {
                   onClick={() => setSelectedPaperId(paper.id)}
                 >
                   <strong>{paper.title || paper.original_filename}</strong>
-                  <span>{paper.authors || '未知作者'}</span>
-                  <span>{paper.paragraph_count} 段</span>
-                  <span>{paper.translation_overview.paragraph_translated} 段已翻译</span>
-                  <span className="muted">{paperStatusLabel(paper.translation_overview.paper_status)}</span>
-                </button>
-              );
+                    <span>{paper.authors || '未知作者'}</span>
+                    <span className="muted">{paperStatusLabel(paper.translation_overview.paper_status)}</span>
+                  </button>
+                );
             })}
             {papers.length === 0 ? <p className="empty-hint">还没有论文。可以先上传 PDF 或登记本地文件路径。</p> : null}
           </div>
@@ -623,23 +643,24 @@ export function AppShell() {
               {paperDetail.error_message ? <p className="error-banner">{paperDetail.error_message}</p> : null}
 
               <div className="reader-workspace">
-                <div className="reader-pane" onMouseUp={captureSelection}>
-                  {paperDetail.paragraphs.map((paragraph, index) => (
-                    <article
-                      key={paragraph.id}
-                      className={`reader-block ${index === selectedParagraphIndex ? 'active' : ''}`}
-                      onClick={() => setSelectedParagraphIndex(index)}
-                    >
-                      <div className="reader-block-meta">
-                        <span>P{index + 1}</span>
-                        <span>{paragraph.section_title}</span>
-                        <span>{paragraphStatusLabel(paragraph.translation_label)}</span>
-                        <span>p.{paragraph.page_number}</span>
-                      </div>
-                      <p className="reader-block-source">{paragraph.original_text}</p>
-                      {paragraph.translated_text ? <p className="reader-block-translation">{paragraph.translated_text}</p> : null}
-                    </article>
-                  ))}
+                <div className="reader-pane">
+                  <PdfReader
+                    fileUrl={api.paperPdfUrl(paperDetail.id)}
+                    onSelection={(text, rect) => captureSelection(text, rect)}
+                  />
+                  {selectionPopover && selectedText ? (
+                    <div className="selection-popover" style={{ left: `${selectionPopover.x}px`, top: `${selectionPopover.y}px` }}>
+                      <button type="button" onClick={() => void handleTranslateSelectedText()} disabled={loading}>
+                        翻译
+                      </button>
+                      <button type="button" className="ghost" onClick={() => void handleExplainSelectedText()} disabled={loading}>
+                        解释
+                      </button>
+                      <button type="button" className="ghost" onClick={() => setSelectionPopover(null)} disabled={loading}>
+                        收起
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 <aside className="selection-panel">
@@ -647,19 +668,13 @@ export function AppShell() {
                     <h2>Selection</h2>
                     <span>{selectedText ? `${selectedText.length} 字符` : '未选中'}</span>
                   </div>
-                  <p className="selection-preview">{selectedText || '请在中央阅读区用鼠标选择一个词、一个句子或一个段落。'}</p>
+                  <p className="selection-preview">{selectedText || '请直接在 PDF 页面上选择一个词、一个句子或一个段落。'}</p>
                   <div className="inline-actions">
                     <button type="button" onClick={() => void handleTranslateSelectedText()} disabled={loading || !selectedText}>
                       翻译所选文本
                     </button>
                     <button type="button" className="ghost" onClick={() => void handleExplainSelectedText()} disabled={loading || !selectedText}>
                       解释所选文本
-                    </button>
-                    <button type="button" className="ghost" onClick={() => void handleTranslateParagraph()} disabled={loading || !selectedParagraph}>
-                      只翻译当前段
-                    </button>
-                    <button type="button" className="ghost" onClick={() => void handleRefreshGlossary()} disabled={loading || !paperDetail}>
-                      单独刷新术语表
                     </button>
                   </div>
 
@@ -707,7 +722,7 @@ export function AppShell() {
 
                   <div className="panel-header">
                     <h2>Pronunciation</h2>
-                    <span>当前段落参考</span>
+                    <span>所选文本参考</span>
                   </div>
                   <form className="stack-form" onSubmit={handleSpeechPractice}>
                     <input
@@ -716,26 +731,26 @@ export function AppShell() {
                       onChange={(event: ChangeEvent<HTMLInputElement>) => setSpeechFile(event.target.files?.[0] ?? null)}
                     />
                     <div className="inline-actions">
-                      <button type="button" className="ghost" onClick={() => void startRecording()} disabled={loading || isRecording || !selectedParagraph}>
+                      <button type="button" className="ghost" onClick={() => void startRecording()} disabled={loading || isRecording || !selectedText}>
                         开始录音
                       </button>
                       <button type="button" className="ghost" onClick={stopRecording} disabled={loading || !isRecording}>
                         停止录音
                       </button>
-                      <button type="submit" disabled={loading || !selectedParagraph}>
-                        分析当前段朗读
+                      <button type="submit" disabled={loading || !selectedText}>
+                        分析所选文本朗读
                       </button>
                     </div>
                     <p className="muted">
                       {selectedText
-                        ? '当前语音练习仍以当前段落为参考文本；若你只选中了其中一部分，请先关注该片段的发音。'
-                        : '当前语音练习以当前段落为参考文本。'}
+                        ? '当前语音练习会把你选中的 PDF 文本当作参考内容。'
+                        : '请先在 PDF 页面上选择需要朗读练习的文本。'}
                     </p>
                   </form>
-                  {speechReport ? (
+                  {selectedTextSpeech ? (
                     <div className="result-card">
-                      <p className="result-score">准确度：{speechReport.accuracy_score} / WER：{speechReport.wer}</p>
-                      <p>{speechReport.transcript || '没有返回可用转写文本。'}</p>
+                      <p className="result-score">准确度：{selectedTextSpeech.accuracy_score} / WER：{selectedTextSpeech.wer}</p>
+                      <p>{selectedTextSpeech.transcript || '没有返回可用转写文本。'}</p>
                     </div>
                   ) : null}
 
@@ -792,40 +807,51 @@ export function AppShell() {
         <aside className="panel qa-rail">
           <div className="panel-header">
             <h2>中文问答</h2>
-            <span>右侧常驻</span>
-          </div>
-          <form className="stack-form" onSubmit={handleAskQuestion}>
-            <textarea
-              rows={4}
-              value={qaQuestion}
-              onChange={(event) => setQaQuestion(event.target.value)}
-              placeholder="请围绕当前论文提问，例如：方法部分第一步在做什么？"
-            />
-            <button type="submit" disabled={loading || !paperDetail}>提交问题</button>
-          </form>
-          {qaResult ? (
-            <div className="result-card">
-              <p className="result-score">
-                置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}
-                {qaResult.llm_step ? ` · ${qaResult.llm_step.duration_seconds.toFixed(1)}s` : ' · 本地检索'}
-              </p>
-              <p>{qaResult.answer}</p>
-              <div className="citation-list">
-                {qaResult.contexts.map((context) => (
-                  <article key={context.id} className="citation-card">
-                    <strong>{context.section_title} · p.{context.page_number}</strong>
-                    <p>{context.original_text}</p>
-                    {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p className="empty-hint">问答固定放在右侧，避免打断阅读主流程。</p>
-          )}
+                    <span>{qaCollapsed ? '已折叠' : '展开中'}</span>
+                  </div>
+                  <div className="inline-actions">
+                    <button type="button" className="ghost" onClick={() => setQaCollapsed((value) => !value)}>
+                      {qaCollapsed ? '展开问答栏' : '折叠问答栏'}
+                    </button>
+                  </div>
+                  {!qaCollapsed ? (
+                    <>
+                      <form className="stack-form" onSubmit={handleAskQuestion}>
+                        <textarea
+                          rows={4}
+                          value={qaQuestion}
+                          onChange={(event) => setQaQuestion(event.target.value)}
+                          placeholder="请围绕当前论文提问，例如：方法部分第一步在做什么？"
+                        />
+                        <button type="submit" disabled={loading || !paperDetail}>提交问题</button>
+                      </form>
+                      {qaResult ? (
+                        <div className="result-card">
+                          <p className="result-score">
+                            置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}
+                            {qaResult.llm_step ? ` · ${qaResult.llm_step.duration_seconds.toFixed(1)}s` : ' · 本地检索'}
+                          </p>
+                          <p>{qaResult.answer}</p>
+                          <div className="citation-list">
+                            {qaResult.contexts.map((context) => (
+                              <article key={context.id} className="citation-card">
+                                <strong>{context.section_title} · p.{context.page_number}</strong>
+                                <p>{context.original_text}</p>
+                                {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
+                              </article>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="empty-hint">问答固定放在右侧，避免打断阅读主流程。</p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="empty-hint">问答栏已折叠。需要时可随时展开。</p>
+                  )}
 
-          <div className="panel-header">
-            <h2>Global Library</h2>
+                  <div className="panel-header">
+                    <h2>Global Library</h2>
             <span>{globalGlossary.length} 项</span>
           </div>
           <div className="inline-actions">

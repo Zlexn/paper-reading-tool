@@ -14,6 +14,7 @@ import {
   ParagraphTranslationResponse,
   QaResponse,
   SelectedTextExplainResponse,
+  SelectedTextSpeechPracticeReport,
   SelectedTextReviewResponse,
   SelectedTextTranslateResponse,
   SpeechPracticeReport,
@@ -52,6 +53,7 @@ export const api = {
   capabilities: () => request<Capabilities>("/capabilities"),
   papers: () => request<PaperSummary[]>("/papers"),
   paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),
+  paperPdfUrl: (paperId: string) => `${API_BASE_URL}/papers/${paperId}/pdf`,
   globalGlossary: () => request<GlobalGlossaryTerm[]>("/global-glossary"),
   updateGlobalGlossaryTerm: (globalTermId: string, payload: { translation: string; explanation: string }) =>
     request<UpdatedGlobalGlossaryTerm>(`/global-glossary/${globalTermId}`, {
@@ -116,6 +118,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  selectedTextSpeechPractice: (text: string, formData: FormData) => {
+    formData.append('text', text);
+    return request<SelectedTextSpeechPracticeReport>('/selected-text/speech-practice', {
+      method: 'POST',
+      body: formData,
+    });
+  },
   qa: (paperId: string, question: string) =>
     request<QaResponse>(`/papers/${paperId}/qa`, {
       method: "POST",

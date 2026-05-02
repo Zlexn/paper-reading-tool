@@ -194,6 +194,8 @@ export type SpeechPracticeReport = {
   feedback: string[];
 };
 
+export type SelectedTextSpeechPracticeReport = SpeechPracticeReport;
+
 export type UpdatedGlossaryTerm = GlossaryTerm;
 
 export type LlmStepMeta = {

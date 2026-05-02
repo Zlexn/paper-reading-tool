@@ -392,6 +392,17 @@ def get_paper_detail(paper_id: str) -> dict[str, Any]:
     return result
 
 
+def get_paper_pdf_path(paper_id: str) -> Path:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT stored_pdf_path FROM papers WHERE id = ?",
+            (paper_id,),
+        ).fetchone()
+    if not row:
+        raise PaperNotFoundError(paper_id)
+    return Path(str(row["stored_pdf_path"]))
+
+
 def update_glossary_term(
     glossary_term_id: str,
     translation: str,
@@ -1206,6 +1217,20 @@ def run_speech_practice(paragraph_id: str, audio_path: Path) -> dict[str, Any]:
         )
         conn.commit()
     return payload
+
+
+def run_selected_text_speech_practice(reference_text: str, audio_path: Path) -> dict[str, Any]:
+    report = speech_service.analyze(audio_path, reference_text)
+    return {
+        "transcript": report.transcript,
+        "mode": report.mode,
+        "accuracy_score": report.accuracy_score,
+        "wer": report.wer,
+        "missing_words": report.missing_words,
+        "extra_words": report.extra_words,
+        "substitutions": report.substitutions,
+        "feedback": report.feedback,
+    }
 
 
 def get_capabilities() -> dict[str, Any]:

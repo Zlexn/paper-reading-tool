@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -23,6 +24,7 @@ from app.services.papers import (
     export_paper_glossary,
     get_capabilities,
     get_paper_detail,
+    get_paper_pdf_path,
     get_global_glossary_term,
     import_global_term_to_paper,
     list_global_glossary_terms,
@@ -33,6 +35,7 @@ from app.services.papers import (
     process_paper_ingestion,
     review_translation,
     run_speech_practice,
+    run_selected_text_speech_practice,
     save_audio_upload,
     save_upload_to_storage,
     translate_paper,
@@ -69,6 +72,10 @@ class SelectedTextRequest(BaseModel):
 
 class SelectedTextReviewRequest(SelectedTextRequest):
     user_translation: str
+
+
+class SelectedTextSpeechRequest(SelectedTextRequest):
+    pass
 
 
 class UpdateGlossaryTermRequest(BaseModel):
@@ -172,6 +179,17 @@ async def paper_detail(paper_id: str) -> dict:
         return get_paper_detail(paper_id)
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
+@app.get("/papers/{paper_id}/pdf")
+async def paper_pdf(paper_id: str) -> FileResponse:
+    try:
+        pdf_path = get_paper_pdf_path(paper_id)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Stored PDF not found")
+    return FileResponse(pdf_path, media_type="application/pdf")
 
 
 @app.get("/global-glossary")
@@ -331,6 +349,21 @@ async def review_selected_text_route(request: SelectedTextReviewRequest) -> dict
     try:
         return review_selected_text_translation(request.text, request.user_translation, paper_id=request.paper_id)
     except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/selected-text/speech-practice")
+async def selected_text_speech_practice(
+    text: str = Form(...),
+    audio: UploadFile = File(...),
+    source: str = Form(default="upload"),
+) -> dict:
+    content = await audio.read()
+    await audio.close()
+    stored_path = await save_audio_upload(audio.filename or f"{source}.webm", content)
+    try:
+        return run_selected_text_speech_practice(text, stored_path)
+    except SpeechAdapterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
