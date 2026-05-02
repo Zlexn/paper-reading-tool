@@ -13,6 +13,7 @@ import {
   PaperTranslationResponse,
   ParagraphTranslationResponse,
   QaResponse,
+  RelatedPaperSearchResponse,
   SelectedTextExplainResponse,
   SelectedTextSpeechPracticeReport,
   SelectedTextReviewResponse,
@@ -129,6 +130,11 @@ export const api = {
     request<QaResponse>(`/papers/${paperId}/qa`, {
       method: "POST",
       body: JSON.stringify({ question, top_k: 6 }),
+    }),
+  relatedPapers: (paperId: string, payload: { query?: string; limit?: number }) =>
+    request<RelatedPaperSearchResponse>(`/papers/${paperId}/related-papers`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   updateGlossaryTerm: (glossaryTermId: string, payload: { translation: string; explanation: string; is_locked: boolean }) =>
     request<UpdatedGlossaryTerm>(`/glossary/${glossaryTermId}`, {

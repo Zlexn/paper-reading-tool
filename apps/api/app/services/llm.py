@@ -214,6 +214,29 @@ def translate_single_paragraph(text: str) -> str:
     return client.chat(system_prompt, text)
 
 
+def _selected_text_translation_prompts(text: str, glossary_terms: list[dict[str, Any]] | None = None) -> tuple[str, str, float]:
+    glossary_hint = _format_glossary_constraints(glossary_terms)
+    system_prompt = (
+        "You are an expert bilingual academic translator. Translate only the selected English text into accurate, "
+        "natural, professional Simplified Chinese. Preserve terminology, formulas, citations, and nuance. "
+        "Return only the Chinese translation, with no JSON and no commentary."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    user_prompt = text
+    return system_prompt, user_prompt, 0.2
+
+
+def translate_selected_text_plain(text: str, glossary_terms: list[dict[str, Any]] | None = None) -> str:
+    system_prompt, user_prompt, temperature = _selected_text_translation_prompts(text, glossary_terms=glossary_terms)
+    return client.chat(system_prompt, user_prompt, temperature=temperature, timeout_seconds=min(client.timeout, 45.0))
+
+
+def cache_key_for_selected_text_translation(text: str, glossary_terms: list[dict[str, Any]] | None = None) -> str:
+    system_prompt, user_prompt, temperature = _selected_text_translation_prompts(text, glossary_terms=glossary_terms)
+    return client._cache_key(system_prompt, user_prompt, temperature)
+
+
 def cache_key_for_translation_batch(
     paragraphs: list[dict[str, Any]],
     glossary_terms: list[dict[str, Any]] | None = None,

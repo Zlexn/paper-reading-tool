@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/lib/api';
 import {
@@ -12,6 +12,7 @@ import {
   PaperDetail,
   PaperSummary,
   QaResponse,
+  RelatedPaperSearchResponse,
   SelectedTextExplainResponse,
   SelectedTextReviewResponse,
   SelectedTextSpeechPracticeReport,
@@ -28,6 +29,9 @@ const PdfReader = dynamic(
 
 type SelectionAction = 'translate' | 'explain' | 'review' | 'speech';
 type SelectionMode = 'actions' | SelectionAction | null;
+type DragTarget = 'actions' | 'result';
+type PopoverAnchor = { x: number; y: number; width: number; height: number };
+type PopoverOffset = { x: number; y: number };
 
 function formatTime(value: string): string {
   if (!value) {
@@ -72,17 +76,75 @@ function actionLabel(action: SelectionAction): string {
   return '朗读训练';
 }
 
-function selectionPoint(rect: { x: number; y: number } | null): { x: number; y: number } | null {
+function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
   if (!rect || typeof window === 'undefined') {
     return null;
   }
+  const margin = 18;
   return {
-    x: Math.min(Math.max(rect.x, 220), window.innerWidth - 220),
-    y: Math.min(Math.max(rect.y, 90), window.innerHeight - 120),
+    x: Math.min(Math.max(rect.x, margin), window.innerWidth - margin),
+    y: Math.min(Math.max(rect.y, margin), window.innerHeight - margin),
+    width: rect.width,
+    height: rect.height,
   };
 }
 
 const THEME_STORAGE_KEY = 'paper-tool-theme';
+const VIEWPORT_MARGIN = 14;
+const RELATED_PAPER_QUESTION_PATTERN =
+  /相似(的)?论文|类似(的)?论文|相关(的)?论文|相似(的)?文献|类似(的)?文献|相关(的)?文献|还有哪些论文|相关研究|related papers?|similar papers?|related work|similar work|literature/i;
+
+function isRelatedPaperQuestion(question: string): boolean {
+  return RELATED_PAPER_QUESTION_PATTERN.test(question);
+}
+
+function dragPoint(event: ReactPointerEvent<HTMLElement>): { x: number; y: number } {
+  return { x: event.clientX, y: event.clientY };
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  if (max < min) {
+    return min;
+  }
+  return Math.min(Math.max(value, min), max);
+}
+
+function popoverPlacementStyle(
+  anchor: PopoverAnchor | null,
+  offset: PopoverOffset,
+  preferredWidth: number,
+  preferredHeight: number,
+  placement: 'above' | 'below' = 'below'
+): { left: string; top: string } | undefined {
+  if (!anchor || typeof window === 'undefined') {
+    return undefined;
+  }
+  const width = Math.min(preferredWidth, window.innerWidth - VIEWPORT_MARGIN * 2);
+  const height = Math.min(preferredHeight, window.innerHeight - VIEWPORT_MARGIN * 2);
+  const left = clampNumber(anchor.x - width / 2 + offset.x, VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
+  const aboveTop = anchor.y - height - 10;
+  const belowTop = anchor.y + anchor.height + 10;
+  const naturalTop = placement === 'above' && aboveTop >= VIEWPORT_MARGIN ? aboveTop : belowTop;
+  const top = clampNumber(naturalTop + offset.y, VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
+  return {
+    left: `${left}px`,
+    top: `${top}px`,
+  };
+}
+
+function clampPopoverOffset(anchor: PopoverAnchor | null, offset: PopoverOffset): PopoverOffset {
+  if (!anchor || typeof window === 'undefined') {
+    return offset;
+  }
+  const minX = VIEWPORT_MARGIN - anchor.x;
+  const maxX = window.innerWidth - VIEWPORT_MARGIN - anchor.x;
+  const minY = VIEWPORT_MARGIN - anchor.y;
+  const maxY = window.innerHeight - VIEWPORT_MARGIN - anchor.y;
+  return {
+    x: Math.min(Math.max(offset.x, minX), maxX),
+    y: Math.min(Math.max(offset.y, minY), maxY),
+  };
+}
 
 export function AppShell() {
   const [papers, setPapers] = useState<PaperSummary[]>([]);
@@ -94,8 +156,17 @@ export function AppShell() {
   const [qaQuestion, setQaQuestion] = useState('请用中文概括这篇论文的方法部分。');
   const [qaPreferSelection, setQaPreferSelection] = useState(false);
   const [qaResult, setQaResult] = useState<QaResponse | null>(null);
+  const [relatedPaperResult, setRelatedPaperResult] = useState<RelatedPaperSearchResponse | null>(null);
   const [selectedText, setSelectedText] = useState<string>('');
-  const [selectionAnchor, setSelectionAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [selectionAnchor, setSelectionAnchor] = useState<PopoverAnchor | null>(null);
+  const [selectionPopoverOffset, setSelectionPopoverOffset] = useState({ x: 0, y: 0 });
+  const [resultPopoverOffset, setResultPopoverOffset] = useState({ x: 0, y: 0 });
+  const [dragState, setDragState] = useState<{
+    target: DragTarget;
+    pointerId: number;
+    startPointer: { x: number; y: number };
+    startOffset: { x: number; y: number };
+  } | null>(null);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(null);
   const [selectionError, setSelectionError] = useState('');
   const [selectedTextExplain, setSelectedTextExplain] = useState<SelectedTextExplainResponse | null>(null);
@@ -146,15 +217,10 @@ export function AppShell() {
     return Boolean(paperDetail?.stored_pdf_path && paperDetail.stored_pdf_path !== 'pending');
   }, [paperDetail]);
 
-  const popoverStyle = useMemo(() => {
-    if (!selectionAnchor) {
-      return undefined;
-    }
-    return {
-      left: `${selectionAnchor.x}px`,
-      top: `${selectionAnchor.y}px`,
-    };
-  }, [selectionAnchor]);
+  const popoverStyle = popoverPlacementStyle(selectionAnchor, selectionPopoverOffset, 430, 52, 'above');
+
+  const preferredResultHeight = typeof window === 'undefined' ? 680 : Math.min(680, window.innerHeight * 0.78);
+  const resultPopoverStyle = popoverPlacementStyle(selectionAnchor, resultPopoverOffset, 560, preferredResultHeight, 'below');
 
   function applyGlobalGlossaryState(glossary: GlobalGlossaryTerm[]) {
     setGlobalGlossary(glossary);
@@ -182,6 +248,7 @@ export function AppShell() {
     const detail = await api.paperDetail(paperId);
     setPaperDetail(detail);
     setQaResult(null);
+    setRelatedPaperResult(null);
     setApplyPreview(null);
     setEditingGlossary((previous) => {
       const nextState: Record<string, { translation: string; explanation: string; is_locked: boolean }> = {};
@@ -213,16 +280,24 @@ export function AppShell() {
     resetSelectionResults();
   }
 
-  const captureSelection = useCallback((text: string, rect: { x: number; y: number } | null) => {
+  const captureSelection = useCallback((text: string, rect: PopoverAnchor | null) => {
     if (!text.trim()) {
       closeSelectionUi();
       return;
     }
     setSelectedText(text.trim());
     setSelectionAnchor(selectionPoint(rect));
+    setSelectionPopoverOffset({ x: 0, y: 0 });
+    setResultPopoverOffset({ x: 0, y: 0 });
     setSelectionMode('actions');
     resetSelectionResults();
   }, []);
+
+  const handleReaderScroll = useCallback(() => {
+    if (selectionMode === 'actions') {
+      setSelectionMode(null);
+    }
+  }, [selectionMode]);
 
   useEffect(() => {
     const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -326,6 +401,111 @@ export function AppShell() {
     }
   }
 
+  function stopPanelEvent(event: ReactPointerEvent<HTMLElement>) {
+    event.stopPropagation();
+  }
+
+  function startPopoverDrag(target: DragTarget, event: ReactPointerEvent<HTMLElement>) {
+    if (event.button !== 0) {
+      return;
+    }
+    const targetElement = event.target instanceof Element ? event.target : null;
+    if (targetElement?.closest('input, textarea, button, select, a, [contenteditable="true"]')) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragState({
+      target,
+      pointerId: event.pointerId,
+      startPointer: dragPoint(event),
+      startOffset: target === 'actions' ? selectionPopoverOffset : resultPopoverOffset,
+    });
+  }
+
+  function applyPopoverDrag(pointerId: number, point: { x: number; y: number }): boolean {
+    if (!dragState || dragState.pointerId !== pointerId) {
+      return false;
+    }
+    const nextOffset = {
+      x: dragState.startOffset.x + point.x - dragState.startPointer.x,
+      y: dragState.startOffset.y + point.y - dragState.startPointer.y,
+    };
+    if (dragState.target === 'actions') {
+      setSelectionPopoverOffset(clampPopoverOffset(selectionAnchor, nextOffset));
+      return true;
+    }
+    setResultPopoverOffset(clampPopoverOffset(selectionAnchor, nextOffset));
+    return true;
+  }
+
+  function movePopoverDrag(event: ReactPointerEvent<HTMLElement>) {
+    if (!applyPopoverDrag(event.pointerId, dragPoint(event))) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function stopPopoverDrag(event: ReactPointerEvent<HTMLElement>) {
+    if (!dragState || dragState.pointerId !== event.pointerId) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDragState(null);
+  }
+
+  useEffect(() => {
+    if (!dragState) {
+      return;
+    }
+    function handlePointerMove(event: PointerEvent) {
+      if (event.pointerId !== dragState?.pointerId) {
+        return;
+      }
+      event.preventDefault();
+      applyPopoverDrag(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    function handlePointerStop(event: PointerEvent) {
+      if (event.pointerId === dragState?.pointerId) {
+        setDragState(null);
+      }
+    }
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
+    window.addEventListener('pointerup', handlePointerStop);
+    window.addEventListener('pointercancel', handlePointerStop);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerStop);
+      window.removeEventListener('pointercancel', handlePointerStop);
+    };
+  }, [dragState, selectionAnchor]);
+
+  async function handleRelatedPapersSearch(customQuery?: string) {
+    if (!paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      setQaResult(null);
+      setRelatedPaperResult(null);
+      const result = await api.relatedPapers(paperDetail.id, {
+        query: customQuery?.trim() || qaQuestion.trim() || '这个论文相似的论文还有哪些？',
+        limit: 8,
+      });
+      setQaResult(null);
+      setRelatedPaperResult(result);
+      const detail = result.ok
+        ? `已通过 ${result.source} 找到 ${result.papers.length} 条外部记录。`
+        : `相似论文检索不可用：${result.message}`;
+      setNotice(detail);
+    });
+  }
+
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!uploadFile) {
@@ -379,6 +559,10 @@ export function AppShell() {
     if (!paperDetail || !qaQuestion.trim()) {
       return;
     }
+    if (isRelatedPaperQuestion(qaQuestion)) {
+      await handleRelatedPapersSearch(qaQuestion);
+      return;
+    }
     await runTask(async () => {
       const question =
         qaPreferSelection && selectedText
@@ -386,6 +570,7 @@ export function AppShell() {
           : qaQuestion.trim();
       const result = await api.qa(paperDetail.id, question);
       setQaResult(result);
+      setRelatedPaperResult(null);
       const detail = result.llm_step
         ? `耗时 ${formatDuration(result.llm_step.duration_seconds)}${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}`
         : '本地检索回答';
@@ -398,6 +583,9 @@ export function AppShell() {
       return;
     }
     setSelectionMode('translate');
+    setSelectedTextTranslate(null);
+    setSelectionError('');
+    setNotice('正在翻译所选文本...');
     await runSelectionTask(async () => {
       const result = await api.translateSelectedText({
         text: selectedText,
@@ -414,6 +602,9 @@ export function AppShell() {
       return;
     }
     setSelectionMode('explain');
+    setSelectedTextExplain(null);
+    setSelectionError('');
+    setNotice('正在解释所选文本...');
     await runSelectionTask(async () => {
       const result = await api.explainSelectedText({
         text: selectedText,
@@ -446,16 +637,17 @@ export function AppShell() {
   async function handleSpeechPractice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedText || !speechFile) {
-      setSelectionError('请先选择音频文件或完成录音。');
+      setSelectionError('请先完成实时录音。');
       return;
     }
     setSelectionMode('speech');
     await runSelectionTask(async () => {
       const formData = new FormData();
       formData.append('audio', speechFile);
-      formData.append('source', 'selection');
+      formData.append('source', 'recording');
       const result = await api.selectedTextSpeechPractice(selectedText, formData);
       setSelectedTextSpeech(result);
+      setSpeechFile(null);
       setNotice('所选文本朗读分析已生成。');
     });
   }
@@ -574,7 +766,7 @@ export function AppShell() {
 
   async function startRecording() {
     if (!recordingSupported) {
-      setSelectionError('当前浏览器不支持直接录音，可以改用音频文件上传。');
+      setSelectionError('当前浏览器不支持实时录音，暂时无法进行朗读训练。');
       return;
     }
     try {
@@ -742,7 +934,17 @@ export function AppShell() {
                 />
                 <span>优先围绕当前选中文本回答</span>
               </label>
-              <button type="submit" disabled={loading || !paperDetail || !qaQuestion.trim()}>提问</button>
+              <div className="inline-actions">
+                <button type="submit" disabled={loading || !paperDetail || !qaQuestion.trim()}>提问</button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={loading || !paperDetail}
+                  onClick={() => void handleRelatedPapersSearch('这个论文相似的论文还有哪些？')}
+                >
+                  查找相似论文
+                </button>
+              </div>
             </form>
 
             {qaResult ? (
@@ -762,8 +964,46 @@ export function AppShell() {
                   ))}
                 </div>
               </div>
+            ) : relatedPaperResult ? (
+              <div className="qa-answer related-paper-results">
+                <p className="result-score">
+                  外部文献检索 · {relatedPaperResult.source}
+                  {relatedPaperResult.duration_seconds ? ` · ${formatDuration(relatedPaperResult.duration_seconds)}` : ''}
+                </p>
+                <p className="inline-meta">检索词：{relatedPaperResult.query}</p>
+                <p className="empty-hint">{relatedPaperResult.message}</p>
+                {relatedPaperResult.source_url ? <div className="inline-actions">
+                  <a href={relatedPaperResult.source_url} target="_blank" rel="noreferrer" className="text-link">
+                    打开外部检索
+                  </a>
+                </div> : null}
+                <div className="citation-list">
+                  {relatedPaperResult.papers.map((paper) => (
+                    <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
+                      <strong>{paper.title}</strong>
+                      <p className="muted">
+                        {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                      </p>
+                      <p>{paper.reason}</p>
+                      {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
+                      <div className="inline-actions">
+                        {paper.url ? (
+                          <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
+                            打开论文记录
+                          </a>
+                        ) : null}
+                        {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
+                        <span className="inline-meta">来源 {paper.source}</span>
+                      </div>
+                    </article>
+                  ))}
+                  {relatedPaperResult.papers.length === 0 ? (
+                    <p className="empty-hint">{relatedPaperResult.message || '没有找到足够可靠的外部相似论文结果。'}</p>
+                  ) : null}
+                </div>
+              </div>
             ) : (
-              <p className="empty-hint">右侧只保留中文问答。阅读操作会在 PDF 附近浮层出现。</p>
+              <p className="empty-hint">右侧保留中文问答；相似论文问题会走外部文献检索，不从当前 PDF 猜测。</p>
             )}
           </div>
         ) : (
@@ -907,24 +1147,57 @@ export function AppShell() {
       return null;
     }
     return (
-      <div className="selection-popover" style={popoverStyle}>
+      <div
+        className="selection-popover"
+        data-ignore-pdf-selection="true"
+        style={popoverStyle}
+        onMouseDown={(event) => event.stopPropagation()}
+        onMouseUp={(event) => event.stopPropagation()}
+        onPointerDown={stopPanelEvent}
+        onPointerMove={movePopoverDrag}
+        onPointerUp={stopPopoverDrag}
+        onPointerCancel={stopPopoverDrag}
+      >
+        <span
+          className="popover-grip"
+          aria-hidden="true"
+          data-drag-handle="true"
+          onPointerDown={(event) => startPopoverDrag('actions', event)}
+        >
+          ::
+        </span>
         {(['translate', 'explain', 'review', 'speech'] as SelectionAction[]).map((action) => (
           <button
             key={action}
             type="button"
             className="ghost small-button"
-            onClick={() => {
+            data-ignore-pdf-selection="true"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
               if (action === 'translate') void handleTranslateSelectedText();
               if (action === 'explain') void handleExplainSelectedText();
               if (action === 'review') setSelectionMode('review');
-              if (action === 'speech') setSelectionMode('speech');
+              if (action === 'speech') {
+                setSpeechFile(null);
+                setSelectedTextSpeech(null);
+                setSelectionError('');
+                setSelectionMode('speech');
+              }
             }}
             disabled={loading}
           >
             {actionLabel(action)}
           </button>
         ))}
-        <button type="button" className="icon-button" aria-label="关闭所选文本操作" onClick={closeSelectionUi}>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="关闭所选文本操作"
+          data-ignore-pdf-selection="true"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={closeSelectionUi}
+        >
           ×
         </button>
       </div>
@@ -932,21 +1205,38 @@ export function AppShell() {
   }
 
   function renderResultPopover() {
-    if (!selectedText || !selectionMode || selectionMode === 'actions' || !popoverStyle) {
+    if (!selectedText || !selectionMode || selectionMode === 'actions' || !resultPopoverStyle) {
       return null;
     }
     return (
-      <section className="selection-result-popover" style={popoverStyle}>
-        <header className="popover-header">
+      <section
+        className="selection-result-popover"
+        data-ignore-pdf-selection="true"
+        style={resultPopoverStyle}
+        onMouseDown={(event) => event.stopPropagation()}
+        onMouseUp={(event) => event.stopPropagation()}
+        onPointerDown={stopPanelEvent}
+        onPointerMove={movePopoverDrag}
+        onPointerUp={stopPopoverDrag}
+        onPointerCancel={stopPopoverDrag}
+      >
+        <header className="popover-header drag-handle" data-drag-handle="true" onPointerDown={(event) => startPopoverDrag('result', event)}>
           <div>
             <h2>{actionLabel(selectionMode)}</h2>
             <p>{selectedText.length} 字符</p>
           </div>
-          <button type="button" className="icon-button" aria-label="关闭结果浮层" onClick={closeSelectionUi}>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭结果浮层"
+            data-ignore-pdf-selection="true"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={closeSelectionUi}
+          >
             ×
           </button>
         </header>
-        <p className="selected-source">{selectedText}</p>
+        <p className="selected-source" data-ignore-pdf-selection="true">{selectedText}</p>
 
         {selectionMode === 'translate' ? (
           <div className="popover-section">
@@ -962,7 +1252,14 @@ export function AppShell() {
               <p className="empty-hint">{loading ? '正在翻译...' : '翻译尚未返回。'}</p>
             )}
             {selectionError ? <p className="error-text">{selectionError}</p> : null}
-            <button type="button" className="ghost small-button" onClick={() => void handleTranslateSelectedText()} disabled={loading}>
+            <button
+              type="button"
+              className="ghost small-button"
+              data-ignore-pdf-selection="true"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => void handleTranslateSelectedText()}
+              disabled={loading}
+            >
               重试
             </button>
           </div>
@@ -986,19 +1283,37 @@ export function AppShell() {
               <p className="empty-hint">{loading ? '正在解释...' : '解释尚未返回。'}</p>
             )}
             {selectionError ? <p className="error-text">{selectionError}</p> : null}
+            <button
+              type="button"
+              className="ghost small-button"
+              data-ignore-pdf-selection="true"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => void handleExplainSelectedText()}
+              disabled={loading}
+            >
+              重试
+            </button>
           </div>
         ) : null}
 
         {selectionMode === 'review' ? (
-          <form className="popover-section stack-form" onSubmit={handleReviewSelectedText}>
+          <form className="popover-section stack-form" data-ignore-pdf-selection="true" onSubmit={handleReviewSelectedText}>
             <label className="field-label">你的中文翻译</label>
             <textarea
               rows={4}
               value={selectionReviewDraft}
               onChange={(event) => setSelectionReviewDraft(event.target.value)}
               placeholder="输入你对所选英文的中文翻译。"
+              data-ignore-pdf-selection="true"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
             />
-            <button type="submit" disabled={loading || !selectionReviewDraft.trim()}>
+            <button
+              type="submit"
+              data-ignore-pdf-selection="true"
+              onPointerDown={(event) => event.stopPropagation()}
+              disabled={loading || !selectionReviewDraft.trim()}
+            >
               提交点评
             </button>
             {selectedTextReview ? (
@@ -1022,29 +1337,46 @@ export function AppShell() {
         ) : null}
 
         {selectionMode === 'speech' ? (
-          <form className="popover-section stack-form" onSubmit={handleSpeechPractice}>
+          <form className="popover-section stack-form" data-ignore-pdf-selection="true" onSubmit={handleSpeechPractice}>
             <p className="empty-hint">
               {recordingSupported
-                ? '可直接录音，也可上传音频文件。'
-                : '当前浏览器不支持直接录音，可以上传音频文件。'}
-              {capabilities?.faster_whisper_available ? ' 本地语音识别可用。' : ' 本地语音识别能力可能受限。'}
+                ? '请直接录音朗读当前选中文本，停止后提交分析。'
+                : '当前浏览器不支持实时录音，因此暂时无法进行朗读训练。'}
+              {capabilities?.faster_whisper_available
+                ? ' 本地语音识别可用。'
+                : ' 当前本地语音评分模块不可用或未安装；可先进行朗读练习，评分将在语音模块启用后可用。'}
             </p>
-            <input
-              type="file"
-              accept="audio/*"
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setSpeechFile(event.target.files?.[0] ?? null)}
-            />
             <div className="inline-actions">
-              <button type="button" className="ghost small-button" onClick={() => void startRecording()} disabled={loading || isRecording}>
+              <button
+                type="button"
+                className="ghost small-button"
+                data-ignore-pdf-selection="true"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => void startRecording()}
+                disabled={loading || isRecording}
+              >
                 开始录音
               </button>
-              <button type="button" className="ghost small-button" onClick={stopRecording} disabled={loading || !isRecording}>
+              <button
+                type="button"
+                className="ghost small-button"
+                data-ignore-pdf-selection="true"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={stopRecording}
+                disabled={loading || !isRecording}
+              >
                 停止
               </button>
-              <button type="submit" disabled={loading || !speechFile}>
+              <button
+                type="submit"
+                data-ignore-pdf-selection="true"
+                onPointerDown={(event) => event.stopPropagation()}
+                disabled={loading || !speechFile}
+              >
                 分析
               </button>
             </div>
+            {speechFile ? <p className="inline-meta">录音已就绪，可以提交分析。</p> : null}
             {selectedTextSpeech ? (
               <div className="review-result">
                 <p className="result-score">准确度：{selectedTextSpeech.accuracy_score} · WER：{selectedTextSpeech.wer}</p>
@@ -1100,7 +1432,12 @@ export function AppShell() {
 
                 <div className="pdf-stage">
                   {pdfStorageReady ? (
-                    <PdfReader fileUrl={pdfFileUrl} paperStatus={paperDetail.status} onSelection={captureSelection} />
+                    <PdfReader
+                      fileUrl={pdfFileUrl}
+                      paperStatus={paperDetail.status}
+                      onSelection={captureSelection}
+                      onReaderScroll={handleReaderScroll}
+                    />
                   ) : (
                     <div className="pdf-status-panel">
                       <strong>PDF 文件正在准备</strong>

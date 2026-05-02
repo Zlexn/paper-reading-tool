@@ -513,7 +513,6 @@ textarea {
 .selection-result-popover {
   position: fixed;
   z-index: 50;
-  transform: translate(-50%, calc(-100% - 12px));
   border: 1px solid var(--border-strong);
   background: var(--popover-bg);
   box-shadow: var(--shadow);
@@ -528,18 +527,33 @@ textarea {
   border-radius: 8px;
 }
 
+.popover-grip {
+  cursor: move;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  line-height: 1;
+  padding: 0 2px;
+  user-select: none;
+}
+
 .selection-result-popover {
   width: min(560px, calc(100vw - 28px));
   max-height: min(78vh, 680px);
   overflow: auto;
   padding: 12px;
   border-radius: 8px;
+  overscroll-behavior: contain;
 }
 
 .popover-header {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 10px;
+}
+
+.drag-handle {
+  cursor: move;
+  user-select: none;
 }
 
 .selected-source {
@@ -597,6 +611,16 @@ textarea {
   gap: 6px;
 }
 
+.text-link {
+  color: var(--accent-strong);
+  font-size: 0.82rem;
+  text-decoration: none;
+}
+
+.text-link:hover {
+  text-decoration: underline;
+}
+
 .small-button {
   min-height: 28px;
   padding: 0.28rem 0.5rem;
@@ -641,6 +665,11 @@ textarea {
   border-radius: 4px;
   background: var(--surface-soft);
   font-size: 0.82rem;
+}
+
+.related-paper-card {
+  display: grid;
+  gap: 6px;
 }
 
 .checkbox-row {

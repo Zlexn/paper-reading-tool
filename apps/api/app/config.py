@@ -24,6 +24,8 @@ class Settings:
     enable_azure_pronunciation: bool
     azure_speech_key: str
     azure_speech_region: str
+    related_papers_enable_network: bool
+    semantic_scholar_api_key: str
 
 
 _DEF_ROOT = Path(__file__).resolve().parents[3]
@@ -82,6 +84,8 @@ def load_settings() -> Settings:
         enable_azure_pronunciation=_env_flag("ENABLE_AZURE_PRONUNCIATION", False),
         azure_speech_key=os.getenv("AZURE_SPEECH_KEY", "").strip(),
         azure_speech_region=os.getenv("AZURE_SPEECH_REGION", "").strip(),
+        related_papers_enable_network=_env_flag("RELATED_PAPERS_ENABLE_NETWORK", False),
+        semantic_scholar_api_key=os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip(),
     )
 
 

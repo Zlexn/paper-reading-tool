@@ -159,6 +159,31 @@ export type QaResponse = {
   }>;
 };
 
+export type RelatedPaperSearchResult = {
+  id: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string;
+  url: string;
+  abstract: string;
+  reason: string;
+  source: string;
+  citation_count: number | null;
+  doi: string;
+};
+
+export type RelatedPaperSearchResponse = {
+  ok: boolean;
+  query: string;
+  source: "semantic_scholar" | "arxiv" | "crossref" | "unavailable";
+  papers: RelatedPaperSearchResult[];
+  message: string;
+  source_url: string;
+  duration_seconds: number;
+  cached?: boolean;
+};
+
 export type TranslationReview = {
   score: number;
   dimension_scores: {

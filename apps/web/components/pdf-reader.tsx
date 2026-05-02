@@ -11,7 +11,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 type PdfReaderProps = {
   fileUrl: string;
   paperStatus?: string;
-  onSelection: (text: string, rect: { x: number; y: number } | null) => void;
+  onSelection: (text: string, rect: { x: number; y: number; width: number; height: number } | null) => void;
+  onReaderScroll?: () => void;
 };
 
 type PdfFetchState = 'idle' | 'loading' | 'ready' | 'error';
@@ -148,6 +149,37 @@ function isInsidePdfTextLayer(root: HTMLElement, element: Element | null): boole
   return Boolean(textLayer && root.contains(textLayer));
 }
 
+function selectionAnchorFromRange(range: Range, event: MouseEvent): { x: number; y: number; width: number; height: number } {
+  const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 1 && rect.height > 1);
+  const fallback = range.getBoundingClientRect();
+  const candidates = rects.length > 0 ? rects : [fallback];
+  const nearest = candidates.reduce((best, rect) => {
+    const bestCenterX = best.left + best.width / 2;
+    const bestCenterY = best.top + best.height / 2;
+    const rectCenterX = rect.left + rect.width / 2;
+    const rectCenterY = rect.top + rect.height / 2;
+    const bestDistance = Math.hypot(bestCenterX - event.clientX, bestCenterY - event.clientY);
+    const rectDistance = Math.hypot(rectCenterX - event.clientX, rectCenterY - event.clientY);
+    return rectDistance < bestDistance ? rect : best;
+  }, candidates[0]);
+  return {
+    x: Math.min(Math.max(event.clientX, nearest.left), nearest.right),
+    y: nearest.top,
+    width: nearest.width,
+    height: nearest.height,
+  };
+}
+
+function wheelDeltaPixels(event: WheelEvent, root: Element): number {
+  if (event.deltaMode === 1) {
+    return event.deltaY * 16;
+  }
+  if (event.deltaMode === 2) {
+    return event.deltaY * root.clientHeight;
+  }
+  return event.deltaY;
+}
+
 const PdfPage = memo(function PdfPage({ pageNumber, width }: { pageNumber: number; width: number }) {
   return (
     <div className="pdf-page-shell">
@@ -156,7 +188,7 @@ const PdfPage = memo(function PdfPage({ pageNumber, width }: { pageNumber: numbe
   );
 });
 
-export function PdfReader({ fileUrl, paperStatus, onSelection }: PdfReaderProps) {
+export function PdfReader({ fileUrl, paperStatus, onSelection, onReaderScroll }: PdfReaderProps) {
   const [pageCount, setPageCount] = useState(0);
   const [visiblePages, setVisiblePages] = useState(INITIAL_VISIBLE_PAGES);
   const [pageWidth, setPageWidth] = useState(820);
@@ -238,7 +270,11 @@ export function PdfReader({ fileUrl, paperStatus, onSelection }: PdfReaderProps)
   }, [fileUrl, reloadToken]);
 
   useEffect(() => {
-    function handleSelection() {
+    function handleSelection(event: MouseEvent) {
+      const eventTarget = event.target instanceof Element ? event.target : null;
+      if (isIgnoredSelectionTarget(eventTarget)) {
+        return;
+      }
       const root = readerRef.current;
       const selection = window.getSelection();
       const text = selection?.toString().trim() ?? '';
@@ -251,23 +287,18 @@ export function PdfReader({ fileUrl, paperStatus, onSelection }: PdfReaderProps)
       const focusInside = Boolean(focusElement && root.contains(focusElement));
 
       if (!anchorInside || !focusInside) {
-        onSelection('', null);
         return;
       }
       if (!text) {
-        onSelection('', null);
         return;
       }
       if (isIgnoredSelectionTarget(anchorElement) || isIgnoredSelectionTarget(focusElement)) {
-        onSelection('', null);
         return;
       }
       if (!isInsidePdfTextLayer(root, anchorElement) || !isInsidePdfTextLayer(root, focusElement)) {
-        onSelection('', null);
         return;
       }
-      const rect = selection.getRangeAt(0).getBoundingClientRect();
-      onSelection(text, { x: rect.left + rect.width / 2, y: rect.top });
+      onSelection(text, selectionAnchorFromRange(selection.getRangeAt(0), event));
     }
 
     window.addEventListener('mouseup', handleSelection);
@@ -317,6 +348,51 @@ export function PdfReader({ fileUrl, paperStatus, onSelection }: PdfReaderProps)
     setFetchState('error');
     setFetchError(err.message || 'PDF.js 无法解析该 PDF 文件。');
   }, []);
+
+  useEffect(() => {
+    const element = readerRef.current;
+    if (!element) {
+      return;
+    }
+    const pdfElement = element;
+    function handleWheel(event: WheelEvent) {
+      if (event.ctrlKey || Math.abs(event.deltaY) < Math.abs(event.deltaX)) {
+        return;
+      }
+      const scrollRoot = pdfElement.closest('[data-reader-scroll-root="true"]') as HTMLElement | null;
+      if (!scrollRoot) {
+        return;
+      }
+      const maxScrollTop = scrollRoot.scrollHeight - scrollRoot.clientHeight;
+      if (maxScrollTop <= 0) {
+        return;
+      }
+      const currentScrollTop = scrollRoot.scrollTop;
+      const deltaY = wheelDeltaPixels(event, scrollRoot);
+      const nextScrollTop = Math.max(0, Math.min(maxScrollTop, currentScrollTop + deltaY));
+      const canScrollInDirection = deltaY > 0 ? currentScrollTop < maxScrollTop : currentScrollTop > 0;
+      if (!canScrollInDirection || nextScrollTop === currentScrollTop) {
+        return;
+      }
+      window.requestAnimationFrame(() => {
+        if (Math.abs(scrollRoot.scrollTop - currentScrollTop) > 0.5) {
+          return;
+        }
+        scrollRoot.scrollTop = nextScrollTop;
+      });
+    }
+    element.addEventListener('wheel', handleWheel, { capture: true, passive: true });
+    return () => element.removeEventListener('wheel', handleWheel, { capture: true });
+  }, []);
+
+  useEffect(() => {
+    const scrollRoot = readerRef.current?.closest('[data-reader-scroll-root="true"]');
+    if (!scrollRoot || !onReaderScroll) {
+      return;
+    }
+    scrollRoot.addEventListener('scroll', onReaderScroll, { passive: true });
+    return () => scrollRoot.removeEventListener('scroll', onReaderScroll);
+  }, [onReaderScroll]);
 
   const renderedPages = Math.min(pageCount, visiblePages);
 

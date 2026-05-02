@@ -20,6 +20,7 @@ from app.services.papers import (
     list_global_glossary_terms,
     preview_apply_global_glossary_to_paper,
     refresh_glossary_step,
+    search_related_papers,
     update_global_glossary_term,
     update_glossary_term,
 )
@@ -147,6 +148,7 @@ def main() -> None:
         persisted_term_user_edited = persisted["is_user_edited"]
 
     qa = answer_question(paper_id, "What does the method validate?", top_k=3)
+    related = search_related_papers(paper_id, query="这个论文相似的论文还有哪些？", limit=5, enable_network=False)
 
     checks = {
         "paper_id": paper_id,
@@ -158,6 +160,10 @@ def main() -> None:
         "qa_confidence": qa["confidence"],
         "qa_context_count": len(qa["contexts"]),
         "qa_answer": qa["answer"],
+        "related_papers_ok": related["ok"],
+        "related_papers_source": related["source"],
+        "related_papers_count": len(related["papers"]),
+        "related_papers_message": related["message"],
         "glossary_count": len(detail_after["glossary"]),
         "glossary_lock_update_attempted": bool(first_glossary_id),
         "glossary_locked": glossary_locked,
@@ -191,6 +197,12 @@ def main() -> None:
         raise RuntimeError("Expected at least one QA context")
     if "本地回答" not in checks["qa_answer"]:
         raise RuntimeError("Expected retrieval-only Chinese QA answer")
+    if checks["related_papers_source"] != "unavailable":
+        raise RuntimeError("Expected related papers to use unavailable source in no-network regression")
+    if checks["related_papers_count"] != 0:
+        raise RuntimeError("Expected no fabricated related paper entries in no-network regression")
+    if "编造" not in checks["related_papers_message"] and "离线" not in checks["related_papers_message"]:
+        raise RuntimeError("Expected clean no-network related-papers message")
     if first_glossary_id:
         if checks["persisted_term_translation"] != updated_translation:
             raise RuntimeError("Expected glossary translation edit to persist")

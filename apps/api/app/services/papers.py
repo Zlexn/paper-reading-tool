@@ -9,12 +9,12 @@ import time
 from typing import Any
 
 from fastapi import UploadFile
-import httpx
 
 from app.config import settings
 from app.db import get_connection
 from app.services.llm import (
     answer_question as llm_answer_question,
+    cache_key_for_selected_text_translation,
     cache_key_for_text_explanation,
     cache_key_for_glossary_extraction,
     cache_key_for_qa,
@@ -25,8 +25,10 @@ from app.services.llm import (
     extract_glossary_entries,
     review_translation as llm_review_translation,
     translate_paragraph_batch,
+    translate_selected_text_plain,
 )
 from app.services.pdf_parser import ParsedPaper, parse_pdf
+from app.services.related_papers import search_related_papers as search_related_papers_for_detail
 from app.services.speech import speech_service
 from app.utils.text import build_match_query
 
@@ -60,10 +62,17 @@ def _llm_cache_has(cache_key: str) -> bool:
     return bool(row)
 
 
-def _llm_step_meta(step: str, cache_key: str, started_at: float, status: str = "ok", error: str | None = None) -> dict[str, Any]:
+def _llm_step_meta(
+    step: str,
+    cache_key: str,
+    started_at: float,
+    status: str = "ok",
+    error: str | None = None,
+    cache_hit_expected: bool | None = None,
+) -> dict[str, Any]:
     return {
         "step": step,
-        "cache_hit_expected": _llm_cache_has(cache_key),
+        "cache_hit_expected": _llm_cache_has(cache_key) if cache_hit_expected is None else cache_hit_expected,
         "duration_seconds": round(time.perf_counter() - started_at, 3),
         "status": status,
         "error": error,
@@ -72,10 +81,6 @@ def _llm_step_meta(step: str, cache_key: str, started_at: float, status: str = "
 
 def _coerce_llm_failure(exc: Exception) -> LlmUnavailableError:
     return LlmUnavailableError(str(exc))
-
-
-def _selected_text_translate_payload(text: str) -> list[dict[str, str]]:
-    return [{"id": "selected-text", "text": text}]
 
 
 def _normalize_term_key(term: str) -> str:
@@ -1006,17 +1011,17 @@ def translate_selected_text(text: str, paper_id: str | None = None) -> dict[str,
     if paper_id:
         with get_connection() as conn:
             glossary_terms = _locked_glossary_terms(conn, paper_id)
-    payload = _selected_text_translate_payload(text)
-    cache_key = cache_key_for_translation_batch(payload, glossary_terms=glossary_terms)
+    cache_key = cache_key_for_selected_text_translation(text, glossary_terms=glossary_terms)
+    cache_hit_expected = _llm_cache_has(cache_key)
     started_at = time.perf_counter()
     try:
-        translation = translate_paragraph_batch(payload, glossary_terms=glossary_terms)[0]["translation"]
+        translation = translate_selected_text_plain(text, glossary_terms=glossary_terms)
     except Exception as exc:  # noqa: BLE001
         raise _coerce_llm_failure(exc) from exc
     return {
         "selected_text": text,
         "translation": translation,
-        "llm_step": _llm_step_meta("translate_selected_text", cache_key, started_at),
+        "llm_step": _llm_step_meta("translate_selected_text", cache_key, started_at, cache_hit_expected=cache_hit_expected),
     }
 
 
@@ -1024,6 +1029,7 @@ def explain_selected_text(text: str, paper_title: str = "") -> dict[str, Any]:
     if not llm_client.is_configured():
         raise LlmUnavailableError("DeepSeek API key is not configured")
     cache_key = cache_key_for_text_explanation(text, paper_title=paper_title)
+    cache_hit_expected = _llm_cache_has(cache_key)
     started_at = time.perf_counter()
     try:
         payload = explain_selected_text_payload(text, paper_title=paper_title)
@@ -1034,7 +1040,7 @@ def explain_selected_text(text: str, paper_title: str = "") -> dict[str, Any]:
         "explanation": str(payload.get("explanation", "")).strip(),
         "key_points": payload.get("key_points", []) if isinstance(payload.get("key_points", []), list) else [],
         "answer_language": str(payload.get("answer_language", "zh-CN")).strip() or "zh-CN",
-        "llm_step": _llm_step_meta("explain_selected_text", cache_key, started_at),
+        "llm_step": _llm_step_meta("explain_selected_text", cache_key, started_at, cache_hit_expected=cache_hit_expected),
     }
 
 
@@ -1134,6 +1140,11 @@ def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, A
     return answer
 
 
+def search_related_papers(paper_id: str, query: str | None = None, limit: int = 8, enable_network: bool | None = None) -> dict[str, Any]:
+    paper = get_paper_detail(paper_id)
+    return search_related_papers_for_detail(paper, query=query, limit=limit, enable_network=enable_network)
+
+
 def review_translation(paragraph_id: str, user_translation: str) -> dict[str, Any]:
     if not llm_client.is_configured():
         raise LlmUnavailableError("DeepSeek API key is not configured")
@@ -1220,6 +1231,19 @@ def run_speech_practice(paragraph_id: str, audio_path: Path) -> dict[str, Any]:
 
 
 def run_selected_text_speech_practice(reference_text: str, audio_path: Path) -> dict[str, Any]:
+    if not speech_service.transcription_available():
+        return {
+            "transcript": "",
+            "mode": "recording_unscored",
+            "accuracy_score": 0,
+            "wer": 0,
+            "missing_words": [],
+            "extra_words": [],
+            "substitutions": [],
+            "feedback": [
+                "当前本地语音评分模块不可用或未安装；可先进行朗读练习，评分将在语音模块启用后可用。"
+            ],
+        }
     report = speech_service.analyze(audio_path, reference_text)
     return {
         "transcript": report.transcript,

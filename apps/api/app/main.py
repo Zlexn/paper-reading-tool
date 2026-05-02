@@ -38,6 +38,7 @@ from app.services.papers import (
     run_selected_text_speech_practice,
     save_audio_upload,
     save_upload_to_storage,
+    search_related_papers,
     translate_paper,
     translate_paragraph,
     translate_selected_text,
@@ -58,6 +59,11 @@ class TranslatePaperRequest(BaseModel):
 class QuestionRequest(BaseModel):
     question: str
     top_k: int = 6
+
+
+class RelatedPaperSearchRequest(BaseModel):
+    query: str | None = None
+    limit: int = 8
 
 
 class ReviewTranslationRequest(BaseModel):
@@ -295,6 +301,14 @@ async def paper_qa(paper_id: str, request: QuestionRequest) -> dict:
         raise HTTPException(status_code=404, detail="Paper not found") from exc
 
 
+@app.post("/papers/{paper_id}/related-papers")
+async def related_papers(paper_id: str, request: RelatedPaperSearchRequest) -> dict:
+    try:
+        return search_related_papers(paper_id, query=request.query, limit=request.limit)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+
+
 @app.patch("/glossary/{glossary_term_id}")
 async def patch_glossary_term(glossary_term_id: str, request: UpdateGlossaryTermRequest) -> dict:
     try:
@@ -356,8 +370,10 @@ async def review_selected_text_route(request: SelectedTextReviewRequest) -> dict
 async def selected_text_speech_practice(
     text: str = Form(...),
     audio: UploadFile = File(...),
-    source: str = Form(default="upload"),
+    source: str = Form(default="recording"),
 ) -> dict:
+    if source != "recording":
+        raise HTTPException(status_code=400, detail="Selected-text speech practice only supports real-time recording.")
     content = await audio.read()
     await audio.close()
     stored_path = await save_audio_upload(audio.filename or f"{source}.webm", content)
