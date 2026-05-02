@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from app.utils.text import derive_title, looks_like_heading, split_text_blocks
+from app.utils.text import derive_title, looks_like_caption, looks_like_section_heading, split_text_blocks
 
 
 @dataclass(slots=True)
@@ -26,7 +26,7 @@ class ParsedPaper:
 DEFAULT_SECTION = "Front Matter"
 
 
-def parse_pdf(pdf_path: Path) -> ParsedPaper:
+def parse_pdf(pdf_path: Path, display_name: str | None = None) -> ParsedPaper:
     reader = PdfReader(str(pdf_path))
     metadata = reader.metadata or {}
     paragraphs: list[ParsedParagraph] = []
@@ -41,8 +41,10 @@ def parse_pdf(pdf_path: Path) -> ParsedPaper:
         if page_index == 1:
             first_page_blocks = blocks[:]
         for block in blocks:
-            if looks_like_heading(block):
+            if looks_like_section_heading(block):
                 current_section = block.strip().strip(":")
+                continue
+            if looks_like_caption(block):
                 continue
             if len(block.split()) < 4:
                 continue
@@ -56,5 +58,6 @@ def parse_pdf(pdf_path: Path) -> ParsedPaper:
             )
 
     if not title:
-        title = derive_title(first_page_blocks, fallback=pdf_path.stem.replace("_", " "))
+        fallback = display_name or pdf_path.stem.replace("_", " ")
+        title = derive_title(first_page_blocks, fallback=fallback)
     return ParsedPaper(title=title, authors=authors, paragraphs=paragraphs)

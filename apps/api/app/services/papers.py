@@ -267,7 +267,13 @@ def _insert_parsed_paper(conn, paper_id: str, parsed: ParsedPaper) -> None:
 
 def process_paper_ingestion(paper_id: str, stored_pdf_path: str) -> None:
     try:
-        parsed = parse_pdf(Path(stored_pdf_path))
+        with get_connection() as conn:
+            paper = conn.execute(
+                "SELECT original_filename FROM papers WHERE id = ?",
+                (paper_id,),
+            ).fetchone()
+        display_name = str(paper["original_filename"]) if paper and paper["original_filename"] else None
+        parsed = parse_pdf(Path(stored_pdf_path), display_name=display_name)
         with get_connection() as conn:
             _insert_parsed_paper(conn, paper_id, parsed)
             conn.commit()
