@@ -103,7 +103,9 @@ textarea {
 
 .page-shell {
   width: 100%;
+  height: 100vh;
   min-height: 100vh;
+  overflow: hidden;
   padding: 12px;
   background: var(--bg);
   color: var(--text);
@@ -148,10 +150,17 @@ textarea {
   filter: brightness(0.9) contrast(1.02);
 }
 
+.reader-scroll-root {
+  height: calc(100vh - 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
 .reader-shell {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr) 332px;
   gap: 8px;
+  align-items: start;
   min-height: calc(100vh - 24px);
 }
 
@@ -178,13 +187,12 @@ textarea {
 .qa-rail {
   position: relative;
   min-height: calc(100vh - 24px);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .rail-content {
-  height: 100%;
-  max-height: calc(100vh - 26px);
-  overflow: auto;
+  min-height: calc(100vh - 26px);
+  overflow: visible;
   padding: 12px;
 }
 
@@ -354,7 +362,7 @@ textarea {
   min-height: calc(100vh - 24px);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .reader-topbar {
@@ -395,14 +403,14 @@ textarea {
 
 .pdf-stage {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  flex: none;
+  min-height: calc(100vh - 78px);
   background: var(--pdf-stage-bg);
 }
 
 .pdf-reader {
-  height: 100%;
-  overflow: auto;
+  min-height: calc(100vh - 78px);
+  overflow: visible;
   padding: 18px 0 34px;
   display: grid;
   justify-items: center;
@@ -485,10 +493,11 @@ textarea {
 }
 
 .reader-hint {
-  position: absolute;
+  position: fixed;
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%);
+  z-index: 35;
   max-width: calc(100% - 48px);
   margin: 0;
   padding: 6px 10px;
@@ -717,6 +726,16 @@ textarea {
   font-size: 0.88rem;
 }
 
+.notice-banner:not(.compact-banner) {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  z-index: 60;
+  max-width: min(520px, calc(100vw - 28px));
+  transform: translateX(-50%);
+  box-shadow: var(--shadow);
+}
+
 .notice-banner {
   background: var(--notice-bg);
   border: 1px solid var(--notice-border);
@@ -752,7 +771,7 @@ textarea {
   display: grid;
   place-content: center;
   gap: 8px;
-  height: 100%;
+  min-height: calc(100vh - 26px);
   padding: 32px;
   text-align: center;
   color: var(--text-soft);
@@ -778,7 +797,7 @@ textarea {
   }
 
   .rail-content {
-    max-height: 36vh;
+    min-height: auto;
   }
 
   .is-collapsed {
@@ -798,6 +817,10 @@ textarea {
 @media (max-width: 720px) {
   .page-shell {
     padding: 6px;
+  }
+
+  .reader-scroll-root {
+    height: calc(100vh - 12px);
   }
 
   .reader-shell {

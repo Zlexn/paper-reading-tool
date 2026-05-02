@@ -1067,76 +1067,78 @@ export function AppShell() {
 
   return (
     <main className="page-shell" data-theme={darkMode ? 'dark' : 'light'}>
-      <section className={`reader-shell ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
-        {renderLibraryRail()}
+      <section className="reader-scroll-root" data-reader-scroll-root="true">
+        <section className={`reader-shell ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
+          {renderLibraryRail()}
 
-        <section className="reader-panel app-region">
-          {paperDetail ? (
-            <>
-              <div className="reader-topbar">
-                <div className="reader-title">
-                  <h1>{paperDetail.title || paperDetail.original_filename}</h1>
-                  <p>
-                    {paperDetail.authors || '未知作者'} · {progressText} · 更新于 {formatTime(paperDetail.updated_at)}
-                  </p>
-                </div>
-                <div className="reader-top-actions">
-                  <button
-                    type="button"
-                    className="ghost small-button theme-toggle"
-                    aria-pressed={darkMode}
-                    onClick={() => setDarkMode((value) => !value)}
-                  >
-                    {darkMode ? '日间' : '夜间'}
-                  </button>
-                  <span className="reader-status">{readerStatusLabel(paperDetail.status)}</span>
-                </div>
-              </div>
-
-              {paperDetail.error_message ? <p className="error-banner compact-banner">{paperDetail.error_message}</p> : null}
-
-              {renderTermsDrawer()}
-
-              <div className="pdf-stage">
-                {pdfStorageReady ? (
-                  <PdfReader fileUrl={pdfFileUrl} paperStatus={paperDetail.status} onSelection={captureSelection} />
-                ) : (
-                  <div className="pdf-status-panel">
-                    <strong>PDF 文件正在准备</strong>
-                    <p>后端正在把原始 PDF 写入本地存储。通常只需要几秒，这不是全文翻译或 DeepSeek 处理变慢。</p>
-                    <p className="muted">如果长时间停留在这里，请确认上传是否完成，或重新选择左侧论文刷新状态。</p>
+          <section className="reader-panel app-region">
+            {paperDetail ? (
+              <>
+                <div className="reader-topbar">
+                  <div className="reader-title">
+                    <h1>{paperDetail.title || paperDetail.original_filename}</h1>
+                    <p>
+                      {paperDetail.authors || '未知作者'} · {progressText} · 更新于 {formatTime(paperDetail.updated_at)}
+                    </p>
+                  </div>
+                  <div className="reader-top-actions">
                     <button
                       type="button"
-                      className="ghost small-button"
-                      disabled={loading}
-                      onClick={() => void loadPaperDetail(paperDetail.id)}
+                      className="ghost small-button theme-toggle"
+                      aria-pressed={darkMode}
+                      onClick={() => setDarkMode((value) => !value)}
                     >
-                      刷新状态
+                      {darkMode ? '日间' : '夜间'}
                     </button>
+                    <span className="reader-status">{readerStatusLabel(paperDetail.status)}</span>
                   </div>
-                )}
-                {pdfStorageReady && !selectedText ? (
-                  <p className="reader-hint">请直接在 PDF 页面上划词、划句或划段后使用操作。</p>
-                ) : null}
-              </div>
-            </>
-          ) : (
-            <div className="empty-state">
-              <button
-                type="button"
-                className="ghost small-button theme-toggle"
-                aria-pressed={darkMode}
-                onClick={() => setDarkMode((value) => !value)}
-              >
-                {darkMode ? '切换日间模式' : '切换夜间模式'}
-              </button>
-              <h2>选择一篇论文</h2>
-              <p>选择左侧论文后，中心会直接进入 PDF 阅读。</p>
-            </div>
-          )}
-        </section>
+                </div>
 
-        {renderQaRail()}
+                {paperDetail.error_message ? <p className="error-banner compact-banner">{paperDetail.error_message}</p> : null}
+
+                {renderTermsDrawer()}
+
+                <div className="pdf-stage">
+                  {pdfStorageReady ? (
+                    <PdfReader fileUrl={pdfFileUrl} paperStatus={paperDetail.status} onSelection={captureSelection} />
+                  ) : (
+                    <div className="pdf-status-panel">
+                      <strong>PDF 文件正在准备</strong>
+                      <p>后端正在把原始 PDF 写入本地存储。通常只需要几秒，这不是全文翻译或 DeepSeek 处理变慢。</p>
+                      <p className="muted">如果长时间停留在这里，请确认上传是否完成，或重新选择左侧论文刷新状态。</p>
+                      <button
+                        type="button"
+                        className="ghost small-button"
+                        disabled={loading}
+                        onClick={() => void loadPaperDetail(paperDetail.id)}
+                      >
+                        刷新状态
+                      </button>
+                    </div>
+                  )}
+                  {pdfStorageReady && !selectedText ? (
+                    <p className="reader-hint">请直接在 PDF 页面上划词、划句或划段后使用操作。</p>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <div className="empty-state">
+                <button
+                  type="button"
+                  className="ghost small-button theme-toggle"
+                  aria-pressed={darkMode}
+                  onClick={() => setDarkMode((value) => !value)}
+                >
+                  {darkMode ? '切换日间模式' : '切换夜间模式'}
+                </button>
+                <h2>选择一篇论文</h2>
+                <p>选择左侧论文后，中心会直接进入 PDF 阅读。</p>
+              </div>
+            )}
+          </section>
+
+          {renderQaRail()}
+        </section>
       </section>
 
       {renderActionPopover()}

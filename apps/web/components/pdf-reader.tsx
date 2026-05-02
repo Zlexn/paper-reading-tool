@@ -300,7 +300,7 @@ export function PdfReader({ fileUrl, paperStatus, onSelection }: PdfReaderProps)
         }
       },
       {
-        root: readerRef.current,
+        root: readerRef.current?.closest('[data-reader-scroll-root="true"]') ?? null,
         rootMargin: '900px 0px',
       }
     );
