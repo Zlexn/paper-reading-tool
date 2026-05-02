@@ -7,6 +7,8 @@ from typing import Iterable
 
 COMMON_HEADINGS = {
     "abstract",
+    "keywords",
+    "index terms",
     "introduction",
     "background",
     "related work",
@@ -19,6 +21,8 @@ COMMON_HEADINGS = {
     "discussion",
     "conclusion",
     "conclusions",
+    "acknowledgements",
+    "acknowledgments",
     "references",
     "appendix",
 }
@@ -59,7 +63,9 @@ _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _UUID_STEM_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.IGNORECASE)
 _UUID_PREFIX_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\s+", re.IGNORECASE)
 _PAGE_NOISE_RE = re.compile(
-    r"(?:^|\s)(?:MM\s[’']?\d{2}|NeurIPS\s+\d{4}|arXiv:\S+|Proceedings of|Conference on|October\s+\d{1,2}|Melbourne|VIC|Australia)(?:\s|$)",
+    r"(?:^|\s)(?:MM\s[’']?\d{2}|NeurIPS\s+\d{4}|arXiv:\S+|Proceedings of|Conference on|Published as a conference paper|"
+    r"IEEE TRANSACTIONS|JOURNAL OF|ACM ISBN|INTERSPEECH\s+\d{4}|October\s+\d{1,2}|Melbourne|VIC|Australia|"
+    r"\d{1,2}-\d{1,2}\s+\w+\s+\d{4})(?:\s|$)",
     re.IGNORECASE,
 )
 
@@ -169,6 +175,69 @@ def _looks_like_affiliation_line(text: str) -> bool:
     return False
 
 
+def _consume_split_uppercase_word(tokens: list[str], start_index: int) -> tuple[str | None, int]:
+    if not re.fullmatch(r"[A-Z]", tokens[start_index]):
+        return None, start_index
+
+    pieces: list[str] = []
+    index = start_index
+    while index < len(tokens) and re.fullmatch(r"[A-Z]", tokens[index]):
+        pieces.append(tokens[index])
+        index += 1
+
+    if index >= len(tokens):
+        return None, start_index
+
+    tail = tokens[index]
+    tail_letters = "".join(ch for ch in tail if ch.isalpha())
+    if not tail_letters.isupper() or len(tail_letters) < 2 or any(ch.isdigit() for ch in tail):
+        return None, start_index
+
+    pieces.append(tail)
+    return "".join(pieces), index + 1
+
+
+def normalize_heading_text(text: str) -> str:
+    stripped = normalize_block(text)
+    if not stripped:
+        return ""
+    stripped = re.sub(r":(?=[A-Za-z])", ": ", stripped)
+    tokens = stripped.split()
+    repaired: list[str] = []
+    index = 0
+    while index < len(tokens):
+        merged, next_index = _consume_split_uppercase_word(tokens, index)
+        if merged is not None:
+            repaired.append(merged)
+            index = next_index
+            continue
+        repaired.append(tokens[index])
+        index += 1
+    text = " ".join(repaired)
+    text = re.sub(r"\s+([:;,.])", r"\1", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _looks_like_data_heavy_line(text: str) -> bool:
+    tokens = text.split()
+    if not tokens:
+        return False
+    digit_tokens = sum(1 for token in tokens if any(ch.isdigit() for ch in token))
+    short_upper_tokens = sum(
+        1
+        for token in tokens
+        if token.isupper() and 1 <= len(token) <= 4 and any(ch.isalpha() for ch in token)
+    )
+    if digit_tokens >= 2 and digit_tokens >= max(2, len(tokens) // 3):
+        return True
+    if short_upper_tokens >= 3 and digit_tokens >= 1:
+        return True
+    if len(tokens) <= 2 and all(token.isupper() for token in tokens if any(ch.isalpha() for ch in token)):
+        return True
+    return False
+
+
 def _combine_title_lines(lines: list[str]) -> tuple[str, int]:
     if not lines:
         return "", 0
@@ -272,16 +341,22 @@ def split_text_blocks(text: str) -> list[str]:
 
 
 def looks_like_heading(text: str) -> bool:
-    stripped = text.strip()
+    stripped = normalize_heading_text(text)
     if not stripped:
         return False
     if len(stripped) > 120:
         return False
     if looks_like_caption(stripped):
         return False
+    if _PAGE_NOISE_RE.search(stripped):
+        return False
     if "@" in stripped or "{" in stripped or "}" in stripped:
         return False
     if "=" in stripped:
+        return False
+    if re.match(r"^(19|20)\d{2}[.)]?\s", stripped):
+        return False
+    if _looks_like_data_heavy_line(stripped):
         return False
     lower = stripped.lower().strip(":")
     if lower in COMMON_HEADINGS:
@@ -296,6 +371,12 @@ def looks_like_heading(text: str) -> bool:
             return False
         if "," in remainder:
             return False
+        if ":" in remainder:
+            left, _, right = remainder.partition(":")
+            if len(right.split()) > 3:
+                return False
+            if right and right.strip() and right.strip()[0].islower():
+                return False
         if re.search(r"\b(we|our|this|these|those|they|the)\b", remainder.lower()) and len(remainder_words) > 8:
             return False
         if sum(1 for word in remainder_words if any(ch.isdigit() for ch in word)) >= 2:
@@ -303,6 +384,8 @@ def looks_like_heading(text: str) -> bool:
         return True
     words = stripped.split()
     if 1 <= len(words) <= 12 and stripped == stripped.upper() and any(ch.isalpha() for ch in stripped):
+        if len(words) > 4 and lower not in COMMON_HEADINGS and not any(lower.startswith(prefix + " ") or lower == prefix for prefix in HEADING_PREFIXES):
+            return False
         return True
     alpha_chars = [ch for ch in stripped if ch.isalpha()]
     if alpha_chars:
@@ -315,10 +398,14 @@ def looks_like_heading(text: str) -> bool:
 
 
 def looks_like_section_heading(text: str) -> bool:
-    stripped = text.strip()
+    stripped = normalize_heading_text(text)
     if not looks_like_heading(stripped):
         return False
     if looks_like_caption(stripped):
+        return False
+    if _PAGE_NOISE_RE.search(stripped):
+        return False
+    if _looks_like_data_heavy_line(stripped):
         return False
     if "@" in stripped or "{" in stripped or "}" in stripped:
         return False
@@ -339,9 +426,9 @@ def looks_like_section_heading(text: str) -> bool:
 
 def derive_title(blocks: Iterable[str], fallback: str) -> str:
     normalized_blocks = [
-        normalize_block(block)
+        normalize_heading_text(block)
         for block in blocks
-        if normalize_block(block) and not _UUID_STEM_RE.match(normalize_block(block))
+        if normalize_heading_text(block) and not _UUID_STEM_RE.match(normalize_heading_text(block))
     ]
     title, consumed = _combine_title_lines(normalized_blocks[:4])
     if title:

@@ -28,9 +28,24 @@ def looks_uuidish(value: str) -> bool:
     return len(stripped) >= 32 and set(stripped) <= UUID_CHARS and "-" in stripped
 
 
+def title_looks_weak(title: str, filename: str) -> bool:
+    lowered = title.lower().strip()
+    if lowered == filename.lower().strip():
+        return True
+    if lowered.endswith(".pdf"):
+        return True
+    if lowered.startswith(("1-5 september", "17-21 august", "20-24 august", "2 nanyang technological university")):
+        return True
+    return False
+
+
 def looks_reasonable_section(title: str) -> bool:
     lowered = title.lower()
     if any(pattern in lowered for pattern in KNOWN_GOOD_SECTION_PATTERNS):
+        return True
+    if lowered.startswith(("1 ", "1.", "i.", "ii.", "iii.", "iv.", "v.")) and any(
+        pattern in lowered for pattern in ("introduction", "background", "related work", "method", "experiment", "results")
+    ):
         return True
     if len(title.split()) >= 3 and sum(ch.isalpha() for ch in title) >= 6 and sum(ch.isdigit() for ch in title) <= 4:
         return True
@@ -49,22 +64,21 @@ def analyze_pdf(pdf_path: Path) -> dict:
         for title in unique_sections
         if title != DEFAULT_SECTION
         and (
-            not looks_reasonable_section(title)
-            and len(title.split()) <= 2
+            (not looks_reasonable_section(title) and len(title.split()) <= 2)
             or any(ch == "=" for ch in title)
             or sum(ch.isdigit() for ch in title) >= max(4, len(title) // 3)
-            or title.isupper()
+            or (title.isupper() and not looks_reasonable_section(title))
         )
     ]
 
     findings: list[str] = []
     if not paragraphs:
         findings.append("no_paragraphs")
-    if parsed.title == "Untitled Paper" or looks_uuidish(parsed.title):
+    if parsed.title == "Untitled Paper" or looks_uuidish(parsed.title) or title_looks_weak(parsed.title, pdf_path.name):
         findings.append("title_fallback_failed")
     if section_titles and all(title == DEFAULT_SECTION for title in section_titles):
         findings.append("all_front_matter")
-    if word_counts and max(word_counts) > 250:
+    if word_counts and max(word_counts) > 190:
         findings.append("oversized_block")
     if len(section_noise) >= max(6, len(unique_sections) // 2):
         findings.append("section_noise")
