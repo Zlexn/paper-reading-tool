@@ -2,6 +2,7 @@
 
 $repoRoot = Get-RepoRoot
 $manualDoc = Join-Path $repoRoot "docs\manual_acceptance_round2g.md"
+$paperDir = Join-Path $repoRoot "paper"
 
 Write-PaperToolInfo "Round 2g Manual Acceptance Guide"
 Write-Host ""
@@ -27,4 +28,4 @@ Write-Host "Notes"
 Write-Host "- These PowerShell entrypoints call the existing WSL shell scripts."
 Write-Host "- They do not call DeepSeek by themselves."
 Write-Host "- The local paper folder for register-path testing is:"
-Write-Host "  C:\Users\张乐航\Desktop\英文学习软件\paper"
+Write-Host "  $paperDir"
