@@ -281,10 +281,14 @@ def process_paper_ingestion(paper_id: str, stored_pdf_path: str) -> None:
             translate_paper(paper_id)
     except Exception as exc:  # noqa: BLE001
         with get_connection() as conn:
-            conn.execute(
-                "UPDATE papers SET status = 'error', error_message = ?, updated_at = ? WHERE id = ?",
-                (str(exc), utc_now(), paper_id),
-            )
+            table_exists = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'papers'"
+            ).fetchone()
+            if table_exists:
+                conn.execute(
+                    "UPDATE papers SET status = 'error', error_message = ?, updated_at = ? WHERE id = ?",
+                    (str(exc), utc_now(), paper_id),
+                )
             conn.commit()
 
 

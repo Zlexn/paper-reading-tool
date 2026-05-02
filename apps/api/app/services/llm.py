@@ -22,6 +22,10 @@ class DeepSeekClient:
         self.api_key = settings.deepseek_api_key
         self.timeout = settings.deepseek_timeout_seconds
 
+    def _request_timeout(self, timeout_seconds: float | None) -> httpx.Timeout:
+        total = timeout_seconds if timeout_seconds is not None else self.timeout
+        return httpx.Timeout(timeout=total, connect=min(total, 10.0), read=total, write=min(total, 10.0), pool=min(total, 10.0))
+
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
@@ -36,7 +40,13 @@ class DeepSeekClient:
         serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
-    def chat(self, system_prompt: str, user_prompt: str, temperature: float = 0.2) -> str:
+    def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        timeout_seconds: float | None = None,
+    ) -> str:
         cache_key = self._cache_key(system_prompt, user_prompt, temperature)
         with get_connection() as conn:
             row = conn.execute(
@@ -61,6 +71,7 @@ class DeepSeekClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        request_timeout = self._request_timeout(timeout_seconds)
         last_error: Exception | None = None
         for attempt in range(2):
             try:
@@ -68,13 +79,13 @@ class DeepSeekClient:
                     f"{self.base_url}/chat/completions",
                     headers=headers,
                     json=payload,
-                    timeout=self.timeout,
+                    timeout=request_timeout,
                 )
                 response.raise_for_status()
                 data = response.json()
                 content = data["choices"][0]["message"]["content"].strip()
                 break
-            except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 last_error = exc
                 if attempt == 1:
                     raise
