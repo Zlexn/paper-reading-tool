@@ -149,6 +149,7 @@ export type QaResponse = {
   citations: string[];
   confidence: string;
   answer_language: string;
+  llm_step: LlmStepMeta | null;
   contexts: Array<{
     id: string;
     section_title: string;
@@ -165,6 +166,7 @@ export type TranslationReview = {
     fluency: number;
     terminology: number;
   };
+  llm_step: LlmStepMeta;
   strengths: string[];
   priority_improvements: string[];
   error_analysis: Array<{
@@ -194,6 +196,14 @@ export type SpeechPracticeReport = {
 
 export type UpdatedGlossaryTerm = GlossaryTerm;
 
+export type LlmStepMeta = {
+  step: string;
+  cache_hit_expected: boolean;
+  duration_seconds: number;
+  status: string;
+  error: string | null;
+};
+
 export type ParagraphTranslationResponse = {
   paragraph_id: string;
   paper_id: string;
@@ -201,7 +211,8 @@ export type ParagraphTranslationResponse = {
   paragraph_translation_status: string;
   paper_translation_status: string;
   translation_overview: TranslationOverview;
-  glossary_terms: number;
+  glossary_terms: number | null;
+  llm_step: LlmStepMeta;
 };
 
 export type PaperTranslationResponse = {
@@ -209,4 +220,10 @@ export type PaperTranslationResponse = {
   glossary_terms: number;
   translation_status: string;
   translation_overview: TranslationOverview;
+};
+
+export type GlossaryRefreshResponse = {
+  paper_id: string;
+  glossary_terms: number;
+  llm_step: LlmStepMeta | null;
 };

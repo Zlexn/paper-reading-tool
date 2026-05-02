@@ -27,6 +27,7 @@ from app.services.papers import (
     list_global_glossary_terms,
     list_papers,
     preview_apply_global_glossary_to_paper,
+    refresh_glossary_step,
     process_paper_ingestion,
     review_translation,
     run_speech_practice,
@@ -239,6 +240,16 @@ async def apply_global_library(paper_id: str, request: ApplyGlobalGlossaryReques
 async def trigger_paper_translation(paper_id: str, request: TranslatePaperRequest) -> dict:
     try:
         return translate_paper(paper_id, force=request.force)
+    except PaperNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Paper not found") from exc
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/papers/{paper_id}/refresh-glossary")
+async def trigger_glossary_refresh(paper_id: str) -> dict:
+    try:
+        return refresh_glossary_step(paper_id)
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paper not found") from exc
     except LlmUnavailableError as exc:

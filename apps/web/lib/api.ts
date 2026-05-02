@@ -3,6 +3,7 @@ import {
   ApplyGlobalGlossaryResult,
   Capabilities,
   DeletedGlobalGlossaryTermResult,
+  GlossaryRefreshResponse,
   GlobalGlossaryExportResult,
   GlobalGlossaryTerm,
   ImportGlobalGlossaryResult,
@@ -92,6 +93,10 @@ export const api = {
     request<PaperTranslationResponse>(`/papers/${paperId}/translate`, {
       method: "POST",
       body: JSON.stringify({ force }),
+    }),
+  refreshGlossary: (paperId: string) =>
+    request<GlossaryRefreshResponse>(`/papers/${paperId}/refresh-glossary`, {
+      method: "POST",
     }),
   qa: (paperId: string, question: string) =>
     request<QaResponse>(`/papers/${paperId}/qa`, {

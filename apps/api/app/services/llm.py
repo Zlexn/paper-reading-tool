@@ -214,6 +214,93 @@ def translate_single_paragraph(text: str) -> str:
     return client.chat(system_prompt, text)
 
 
+def cache_key_for_translation_batch(
+    paragraphs: list[dict[str, Any]],
+    glossary_terms: list[dict[str, Any]] | None = None,
+) -> str:
+    glossary_hint = _format_glossary_constraints(glossary_terms)
+    system_prompt = (
+        "You are an expert bilingual academic translator. Translate each English paragraph into accurate, natural, "
+        "professional Simplified Chinese. Preserve scientific meaning, formulas, citations, and nuance. "
+        "Return valid JSON only with the shape {\"translations\":[{\"id\":\"...\",\"translation\":\"...\"}]}. "
+        "Prefer consistent Chinese terminology across the paper."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    user_prompt = json.dumps({"paragraphs": paragraphs}, ensure_ascii=False, indent=2)
+    return client._cache_key(system_prompt, user_prompt, 0.2)
+
+
+def cache_key_for_glossary_extraction(
+    paragraphs: list[dict[str, Any]],
+    locked_terms: list[dict[str, Any]] | None = None,
+) -> str:
+    glossary_hint = _format_glossary_constraints(locked_terms)
+    system_prompt = (
+        "You build bilingual academic glossaries. From the paragraph batch, extract domain-specific terms, acronyms, "
+        "and phrases that are useful for reading the paper. Return valid JSON only with the shape "
+        "{\"terms\":[{\"term\":\"...\",\"translation\":\"...\",\"explanation\":\"...\",\"paragraph_ids\":[\"...\"]}]}. "
+        "Keep entries concise and deduplicate obvious repeats. Respect any locked glossary translations already supplied."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    user_prompt = json.dumps({"paragraphs": paragraphs}, ensure_ascii=False, indent=2)
+    return client._cache_key(system_prompt, user_prompt, 0.2)
+
+
+def cache_key_for_qa(
+    question: str,
+    contexts: list[dict[str, Any]],
+    glossary_terms: list[dict[str, Any]] | None = None,
+) -> str:
+    schema_hint = '{"answer":"...","citations":["paragraph-id"],"confidence":"high|medium|low","answer_language":"zh-CN|en"}'
+    glossary_hint = _format_glossary_constraints(glossary_terms)
+    system_prompt = (
+        "You answer questions about a single academic paper. Use only the supplied context paragraphs. "
+        "If the context is insufficient, say so explicitly. Respond in clear Simplified Chinese by default unless the user explicitly asks for another language. "
+        "Return valid JSON only with the shape "
+        "{\"answer\":\"...\",\"citations\":[\"paragraph-id\"],\"confidence\":\"high|medium|low\",\"answer_language\":\"zh-CN|en\"}."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    user_prompt = json.dumps(
+        {
+            "question": question,
+            "contexts": contexts,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    return client._cache_key(system_prompt, user_prompt, 0.1)
+
+
+def cache_key_for_review(
+    source_text: str,
+    reference_translation: str,
+    user_translation: str,
+    glossary_terms: list[dict[str, Any]] | None = None,
+) -> str:
+    glossary_hint = _format_glossary_constraints(glossary_terms)
+    system_prompt = (
+        "You are a rigorous translation coach for academic English to Simplified Chinese. Score the user's translation on a 0-100 scale, "
+        "identify the most important errors, provide a corrected translation, and explain the reasoning. "
+        "Return valid JSON only with the shape "
+        "{\"score\":0,\"dimension_scores\":{\"accuracy\":0,\"fluency\":0,\"terminology\":0},\"strengths\":[\"...\"],\"priority_improvements\":[\"...\"],\"error_analysis\":[{\"issue\":\"...\",\"severity\":\"high|medium|low\",\"source_fragment\":\"...\",\"user_fragment\":\"...\",\"advice\":\"...\"}],\"corrected_translation\":\"...\",\"explanation\":\"...\"}."
+    )
+    if glossary_hint:
+        system_prompt = f"{system_prompt}\n\n{glossary_hint}"
+    user_prompt = json.dumps(
+        {
+            "source_text": source_text,
+            "reference_translation": reference_translation,
+            "user_translation": user_translation,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    return client._cache_key(system_prompt, user_prompt, 0.1)
+
+
 def extract_glossary_entries(
     paragraphs: list[dict[str, Any]],
     locked_terms: list[dict[str, Any]] | None = None,

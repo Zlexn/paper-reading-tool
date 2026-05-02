@@ -5,14 +5,20 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Any
 
 from fastapi import UploadFile
+import httpx
 
 from app.config import settings
 from app.db import get_connection
 from app.services.llm import (
     answer_question as llm_answer_question,
+    cache_key_for_glossary_extraction,
+    cache_key_for_qa,
+    cache_key_for_review,
+    cache_key_for_translation_batch,
     client as llm_client,
     extract_glossary_entries,
     review_translation as llm_review_translation,
@@ -41,6 +47,29 @@ class GlobalGlossaryTermNotFoundError(FileNotFoundError):
 
 class LlmUnavailableError(RuntimeError):
     pass
+
+
+def _llm_cache_has(cache_key: str) -> bool:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM llm_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+    return bool(row)
+
+
+def _llm_step_meta(step: str, cache_key: str, started_at: float, status: str = "ok", error: str | None = None) -> dict[str, Any]:
+    return {
+        "step": step,
+        "cache_hit_expected": _llm_cache_has(cache_key),
+        "duration_seconds": round(time.perf_counter() - started_at, 3),
+        "status": status,
+        "error": error,
+    }
+
+
+def _coerce_llm_failure(exc: Exception) -> LlmUnavailableError:
+    return LlmUnavailableError(str(exc))
 
 
 def _normalize_term_key(term: str) -> str:
@@ -774,10 +803,17 @@ def translate_paragraph(paragraph_id: str) -> dict[str, Any]:
         if not row:
             raise PaperNotFoundError(paragraph_id)
         locked_terms = _locked_glossary_terms(conn, row["paper_id"])
+        payload = [{"id": row["id"], "text": row["original_text"]}]
+        cache_key = cache_key_for_translation_batch(payload, glossary_terms=locked_terms)
+    started_at = time.perf_counter()
+    try:
         translation = translate_paragraph_batch(
-            [{"id": row["id"], "text": row["original_text"]}],
+            payload,
             glossary_terms=locked_terms,
         )[0]["translation"]
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    with get_connection() as conn:
         now = utc_now()
         conn.execute(
             "UPDATE paragraphs SET translated_text = ?, translation_status = 'done', updated_at = ? WHERE id = ?",
@@ -787,7 +823,6 @@ def translate_paragraph(paragraph_id: str) -> dict[str, Any]:
         paper_status = _sync_paper_translation_status(conn, row["paper_id"])
         overview = _paper_translation_overview(conn, row["paper_id"])
         conn.commit()
-    glossary_count = refresh_glossary(row["paper_id"])
     return {
         "paragraph_id": paragraph_id,
         "paper_id": row["paper_id"],
@@ -795,7 +830,8 @@ def translate_paragraph(paragraph_id: str) -> dict[str, Any]:
         "paragraph_translation_status": "translated",
         "paper_translation_status": paper_status,
         "translation_overview": overview,
-        "glossary_terms": glossary_count,
+        "glossary_terms": None,
+        "llm_step": _llm_step_meta("translate_paragraph", cache_key, started_at),
     }
 
 
@@ -916,6 +952,36 @@ def refresh_glossary(paper_id: str) -> int:
     return len(merged)
 
 
+def refresh_glossary_step(paper_id: str) -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, original_text, translated_text FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+        locked_terms = _locked_glossary_terms(conn, paper_id)
+    current = [
+        {
+            "id": row["id"],
+            "text": row["original_text"],
+            "translation": row["translated_text"],
+        }
+        for row in rows[: settings.glossary_chunk_size]
+    ]
+    cache_key = cache_key_for_glossary_extraction(current, locked_terms=locked_terms) if current else ""
+    started_at = time.perf_counter()
+    try:
+        glossary_count = refresh_glossary(paper_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    return {
+        "paper_id": paper_id,
+        "glossary_terms": glossary_count,
+        "llm_step": _llm_step_meta("refresh_glossary", cache_key, started_at) if cache_key else None,
+    }
+
+
 def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, Any]:
     ensure_paper_exists(paper_id)
     query = build_match_query(question)
@@ -970,10 +1036,17 @@ def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, A
             "confidence": "low",
             "answer_language": "zh-CN",
             "contexts": contexts,
+            "llm_step": None,
         }
 
-    answer = llm_answer_question(question, contexts, glossary_terms=glossary_terms)
+    cache_key = cache_key_for_qa(question, contexts, glossary_terms=glossary_terms)
+    started_at = time.perf_counter()
+    try:
+        answer = llm_answer_question(question, contexts, glossary_terms=glossary_terms)
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
     answer["contexts"] = contexts
+    answer["llm_step"] = _llm_step_meta("paper_qa", cache_key, started_at)
     return answer
 
 
@@ -988,12 +1061,22 @@ def review_translation(paragraph_id: str, user_translation: str) -> dict[str, An
         if not row:
             raise PaperNotFoundError(paragraph_id)
         glossary_terms = _locked_glossary_terms(conn, row["paper_id"])
-    result = llm_review_translation(
+    cache_key = cache_key_for_review(
         source_text=row["original_text"],
         reference_translation=row["translated_text"],
         user_translation=user_translation,
         glossary_terms=glossary_terms,
     )
+    started_at = time.perf_counter()
+    try:
+        result = llm_review_translation(
+            source_text=row["original_text"],
+            reference_translation=row["translated_text"],
+            user_translation=user_translation,
+            glossary_terms=glossary_terms,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
     with get_connection() as conn:
         conn.execute(
             "INSERT INTO translation_reviews (id, paragraph_id, user_translation, review_json, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -1006,6 +1089,7 @@ def review_translation(paragraph_id: str, user_translation: str) -> dict[str, An
             ),
         )
         conn.commit()
+    result["llm_step"] = _llm_step_meta("review_translation", cache_key, started_at)
     return result
 
 

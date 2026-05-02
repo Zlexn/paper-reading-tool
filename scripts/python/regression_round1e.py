@@ -16,8 +16,10 @@ from app.services.papers import (
     export_paper_glossary,
     get_paper_detail,
     import_global_term_to_paper,
+    LlmUnavailableError,
     list_global_glossary_terms,
     preview_apply_global_glossary_to_paper,
+    refresh_glossary_step,
     update_global_glossary_term,
     update_glossary_term,
 )
@@ -127,6 +129,13 @@ def main() -> None:
         delete_result = delete_global_glossary_term(global_library_after_export[0]["id"])
         global_library_after_delete = list_global_glossary_terms()
 
+    glossary_refresh_result = None
+    glossary_refresh_error = None
+    try:
+        glossary_refresh_result = refresh_glossary_step(paper_id)
+    except LlmUnavailableError as exc:
+        glossary_refresh_error = str(exc)
+
     detail_after = get_paper_detail(paper_id)
     persisted_term_translation = None
     persisted_term_locked = None
@@ -161,6 +170,8 @@ def main() -> None:
         "exported_to_global_count": export_result["exported_count"],
         "paper_export_count": len(paper_export["terms"]),
         "updated_global_translation": updated_global_term["translation"] if updated_global_term else None,
+        "glossary_refresh_result": glossary_refresh_result,
+        "glossary_refresh_error": glossary_refresh_error,
         "preview_result": preview_result,
         "force_preview_result": force_preview_result,
         "import_result": imported_result,
@@ -195,6 +206,8 @@ def main() -> None:
         raise RuntimeError("Expected paper glossary export to include every paper glossary term")
     if updated_global_term and checks["updated_global_translation"] != "全局本地优先":
         raise RuntimeError("Expected global glossary update to persist")
+    if not checks["glossary_refresh_error"] or "not configured" not in checks["glossary_refresh_error"]:
+        raise RuntimeError("Expected explicit glossary refresh to fail cleanly when DeepSeek is unavailable")
     if preview_result and preview_result["skipped_count"] < 1:
         raise RuntimeError("Expected conservative preview to skip locked target terms")
     if force_preview_result and force_preview_result["to_force_update_count"] < 1:

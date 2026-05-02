@@ -264,9 +264,25 @@ export function AppShell() {
     }
     await runTask(async () => {
       const result = await api.translateParagraph(selectedParagraph.id);
-      setNotice(`本段翻译完成；整篇状态：${paperStatusLabel(result.paper_translation_status)}。`);
+      setNotice(
+        `本段翻译完成；整篇状态：${paperStatusLabel(result.paper_translation_status)}；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`
+      );
       await loadPaperDetail(selectedParagraph.paper_id);
       await loadPapers();
+    });
+  }
+
+  async function handleRefreshGlossary() {
+    if (!paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.refreshGlossary(paperDetail.id);
+      await loadPaperDetail(paperDetail.id);
+      const detail = result.llm_step
+        ? `；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}`
+        : '';
+      setNotice(`术语表已刷新，当前共 ${result.glossary_terms} 项${detail}。`);
     });
   }
 
@@ -278,7 +294,10 @@ export function AppShell() {
     await runTask(async () => {
       const result = await api.qa(paperDetail.id, qaQuestion.trim());
       setQaResult(result);
-      setNotice('已基于论文段落生成回答。');
+      const detail = result.llm_step
+        ? `耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}`
+        : '本地检索回答';
+      setNotice(`已基于论文段落生成回答；${detail}。`);
     });
   }
 
@@ -290,7 +309,7 @@ export function AppShell() {
     await runTask(async () => {
       const result = await api.reviewTranslation(selectedParagraph.id, manualTranslation.trim());
       setTranslationReview(result);
-      setNotice('译文点评已完成。');
+      setNotice(`译文点评已完成；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`);
     });
   }
 
@@ -599,6 +618,9 @@ export function AppShell() {
                           <button type="button" className="ghost" onClick={() => void handleTranslateParagraph()} disabled={loading}>
                             只翻译本段
                           </button>
+                          <button type="button" className="ghost" onClick={() => void handleRefreshGlossary()} disabled={loading || !paperDetail}>
+                            单独刷新术语表
+                          </button>
                         </div>
                       </div>
                       <div className="parallel-columns">
@@ -773,7 +795,10 @@ export function AppShell() {
           </form>
           {qaResult ? (
             <div className="result-card">
-              <p className="result-score">置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}</p>
+              <p className="result-score">
+                置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}
+                {qaResult.llm_step ? ` · ${qaResult.llm_step.duration_seconds.toFixed(1)}s` : ' · 本地检索'}
+              </p>
               <p>{qaResult.answer}</p>
               <div className="citation-list">
                 {qaResult.contexts.map((context) => (
@@ -804,7 +829,9 @@ export function AppShell() {
           </form>
           {translationReview ? (
             <div className="result-card">
-              <p className="result-score">总分：{translationReview.score}</p>
+              <p className="result-score">
+                总分：{translationReview.score} · {translationReview.llm_step.duration_seconds.toFixed(1)}s
+              </p>
               <p>准确度：{translationReview.dimension_scores.accuracy} · 流畅度：{translationReview.dimension_scores.fluency} · 术语一致性：{translationReview.dimension_scores.terminology}</p>
               <p>{translationReview.explanation}</p>
               <h4>优点</h4>
