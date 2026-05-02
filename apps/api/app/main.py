@@ -10,6 +10,7 @@ from app.config import settings
 from app.db import init_db
 from app.services.papers import (
     delete_global_glossary_term,
+    explain_selected_text,
     GlobalGlossaryTermNotFoundError,
     GlossaryTermNotFoundError,
     LlmUnavailableError,
@@ -28,6 +29,7 @@ from app.services.papers import (
     list_papers,
     preview_apply_global_glossary_to_paper,
     refresh_glossary_step,
+    review_selected_text_translation,
     process_paper_ingestion,
     review_translation,
     run_speech_practice,
@@ -35,6 +37,7 @@ from app.services.papers import (
     save_upload_to_storage,
     translate_paper,
     translate_paragraph,
+    translate_selected_text,
     update_global_glossary_term,
     update_glossary_term,
 )
@@ -55,6 +58,16 @@ class QuestionRequest(BaseModel):
 
 
 class ReviewTranslationRequest(BaseModel):
+    user_translation: str
+
+
+class SelectedTextRequest(BaseModel):
+    text: str
+    paper_id: str | None = None
+    paper_title: str = ""
+
+
+class SelectedTextReviewRequest(SelectedTextRequest):
     user_translation: str
 
 
@@ -293,6 +306,30 @@ async def paragraph_review_translation(paragraph_id: str, request: ReviewTransla
         return review_translation(paragraph_id, request.user_translation)
     except PaperNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Paragraph not found") from exc
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/selected-text/translate")
+async def translate_selected_text_route(request: SelectedTextRequest) -> dict:
+    try:
+        return translate_selected_text(request.text, paper_id=request.paper_id)
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/selected-text/explain")
+async def explain_selected_text_route(request: SelectedTextRequest) -> dict:
+    try:
+        return explain_selected_text(request.text, paper_title=request.paper_title)
+    except LlmUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/selected-text/review-translation")
+async def review_selected_text_route(request: SelectedTextReviewRequest) -> dict:
+    try:
+        return review_selected_text_translation(request.text, request.user_translation, paper_id=request.paper_id)
     except LlmUnavailableError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

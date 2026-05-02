@@ -227,3 +227,21 @@ export type GlossaryRefreshResponse = {
   glossary_terms: number;
   llm_step: LlmStepMeta | null;
 };
+
+export type SelectedTextTranslateResponse = {
+  selected_text: string;
+  translation: string;
+  llm_step: LlmStepMeta;
+};
+
+export type SelectedTextExplainResponse = {
+  selected_text: string;
+  explanation: string;
+  key_points: string[];
+  answer_language: string;
+  llm_step: LlmStepMeta;
+};
+
+export type SelectedTextReviewResponse = TranslationReview & {
+  selected_text: string;
+};

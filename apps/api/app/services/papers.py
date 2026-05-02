@@ -15,11 +15,13 @@ from app.config import settings
 from app.db import get_connection
 from app.services.llm import (
     answer_question as llm_answer_question,
+    cache_key_for_text_explanation,
     cache_key_for_glossary_extraction,
     cache_key_for_qa,
     cache_key_for_review,
     cache_key_for_translation_batch,
     client as llm_client,
+    explain_selected_text_payload,
     extract_glossary_entries,
     review_translation as llm_review_translation,
     translate_paragraph_batch,
@@ -70,6 +72,10 @@ def _llm_step_meta(step: str, cache_key: str, started_at: float, status: str = "
 
 def _coerce_llm_failure(exc: Exception) -> LlmUnavailableError:
     return LlmUnavailableError(str(exc))
+
+
+def _selected_text_translate_payload(text: str) -> list[dict[str, str]]:
+    return [{"id": "selected-text", "text": text}]
 
 
 def _normalize_term_key(term: str) -> str:
@@ -980,6 +986,73 @@ def refresh_glossary_step(paper_id: str) -> dict[str, Any]:
         "glossary_terms": glossary_count,
         "llm_step": _llm_step_meta("refresh_glossary", cache_key, started_at) if cache_key else None,
     }
+
+
+def translate_selected_text(text: str, paper_id: str | None = None) -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    glossary_terms = []
+    if paper_id:
+        with get_connection() as conn:
+            glossary_terms = _locked_glossary_terms(conn, paper_id)
+    payload = _selected_text_translate_payload(text)
+    cache_key = cache_key_for_translation_batch(payload, glossary_terms=glossary_terms)
+    started_at = time.perf_counter()
+    try:
+        translation = translate_paragraph_batch(payload, glossary_terms=glossary_terms)[0]["translation"]
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    return {
+        "selected_text": text,
+        "translation": translation,
+        "llm_step": _llm_step_meta("translate_selected_text", cache_key, started_at),
+    }
+
+
+def explain_selected_text(text: str, paper_title: str = "") -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    cache_key = cache_key_for_text_explanation(text, paper_title=paper_title)
+    started_at = time.perf_counter()
+    try:
+        payload = explain_selected_text_payload(text, paper_title=paper_title)
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    return {
+        "selected_text": text,
+        "explanation": str(payload.get("explanation", "")).strip(),
+        "key_points": payload.get("key_points", []) if isinstance(payload.get("key_points", []), list) else [],
+        "answer_language": str(payload.get("answer_language", "zh-CN")).strip() or "zh-CN",
+        "llm_step": _llm_step_meta("explain_selected_text", cache_key, started_at),
+    }
+
+
+def review_selected_text_translation(source_text: str, user_translation: str, paper_id: str | None = None) -> dict[str, Any]:
+    if not llm_client.is_configured():
+        raise LlmUnavailableError("DeepSeek API key is not configured")
+    glossary_terms = []
+    if paper_id:
+        with get_connection() as conn:
+            glossary_terms = _locked_glossary_terms(conn, paper_id)
+    cache_key = cache_key_for_review(
+        source_text=source_text,
+        reference_translation="",
+        user_translation=user_translation,
+        glossary_terms=glossary_terms,
+    )
+    started_at = time.perf_counter()
+    try:
+        result = llm_review_translation(
+            source_text=source_text,
+            reference_translation="",
+            user_translation=user_translation,
+            glossary_terms=glossary_terms,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _coerce_llm_failure(exc) from exc
+    result["llm_step"] = _llm_step_meta("review_selected_text_translation", cache_key, started_at)
+    result["selected_text"] = source_text
+    return result
 
 
 def answer_question(paper_id: str, question: str, top_k: int = 6) -> dict[str, Any]:

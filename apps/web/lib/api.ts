@@ -13,6 +13,9 @@ import {
   PaperTranslationResponse,
   ParagraphTranslationResponse,
   QaResponse,
+  SelectedTextExplainResponse,
+  SelectedTextReviewResponse,
+  SelectedTextTranslateResponse,
   SpeechPracticeReport,
   TranslationReview,
   UpdatedGlobalGlossaryTerm,
@@ -97,6 +100,21 @@ export const api = {
   refreshGlossary: (paperId: string) =>
     request<GlossaryRefreshResponse>(`/papers/${paperId}/refresh-glossary`, {
       method: "POST",
+    }),
+  translateSelectedText: (payload: { text: string; paper_id?: string; paper_title?: string }) =>
+    request<SelectedTextTranslateResponse>("/selected-text/translate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  explainSelectedText: (payload: { text: string; paper_id?: string; paper_title?: string }) =>
+    request<SelectedTextExplainResponse>("/selected-text/explain", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  reviewSelectedText: (payload: { text: string; paper_id?: string; paper_title?: string; user_translation: string }) =>
+    request<SelectedTextReviewResponse>("/selected-text/review-translation", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   qa: (paperId: string, question: string) =>
     request<QaResponse>(`/papers/${paperId}/qa`, {

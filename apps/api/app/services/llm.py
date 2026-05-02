@@ -301,6 +301,51 @@ def cache_key_for_review(
     return client._cache_key(system_prompt, user_prompt, 0.1)
 
 
+def cache_key_for_text_explanation(text: str, paper_title: str = "") -> str:
+    system_prompt = (
+        "You explain selected academic text for a Chinese reader. "
+        "Explain terminology, sentence meaning, and local context in concise Simplified Chinese. "
+        "Return valid JSON only with the shape "
+        "{\"explanation\":\"...\",\"key_points\":[\"...\"],\"answer_language\":\"zh-CN\"}."
+    )
+    user_prompt = json.dumps(
+        {
+            "paper_title": paper_title,
+            "selected_text": text,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    return client._cache_key(system_prompt, user_prompt, 0.1)
+
+
+def explain_selected_text_payload(text: str, paper_title: str = "") -> dict[str, Any]:
+    schema_hint = '{"explanation":"...","key_points":["..."],"answer_language":"zh-CN"}'
+    system_prompt = (
+        "You explain selected academic text for a Chinese reader. "
+        "Explain terminology, sentence meaning, and local context in concise Simplified Chinese. "
+        "Return valid JSON only with the shape "
+        "{\"explanation\":\"...\",\"key_points\":[\"...\"],\"answer_language\":\"zh-CN\"}."
+    )
+    user_prompt = json.dumps(
+        {
+            "paper_title": paper_title,
+            "selected_text": text,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    content = client.chat(system_prompt, user_prompt, temperature=0.1)
+    payload, _used_repair = parse_json_payload_with_repair(content, schema_hint)
+    if isinstance(payload, dict):
+        return payload
+    return {
+        "explanation": content,
+        "key_points": [],
+        "answer_language": "zh-CN",
+    }
+
+
 def extract_glossary_entries(
     paragraphs: list[dict[str, Any]],
     locked_terms: list[dict[str, Any]] | None = None,

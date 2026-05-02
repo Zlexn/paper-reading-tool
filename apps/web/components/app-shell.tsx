@@ -11,8 +11,10 @@ import {
   PaperDetail,
   PaperSummary,
   QaResponse,
+  SelectedTextExplainResponse,
+  SelectedTextReviewResponse,
+  SelectedTextTranslateResponse,
   SpeechPracticeReport,
-  TranslationReview,
 } from '@/lib/types';
 
 function formatTime(value: string): string {
@@ -55,8 +57,11 @@ export function AppShell() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [qaQuestion, setQaQuestion] = useState('请用中文概括这篇论文的方法部分。');
   const [qaResult, setQaResult] = useState<QaResponse | null>(null);
-  const [manualTranslation, setManualTranslation] = useState('');
-  const [translationReview, setTranslationReview] = useState<TranslationReview | null>(null);
+  const [selectedText, setSelectedText] = useState<string>('');
+  const [selectedTextExplain, setSelectedTextExplain] = useState<SelectedTextExplainResponse | null>(null);
+  const [selectedTextTranslate, setSelectedTextTranslate] = useState<SelectedTextTranslateResponse | null>(null);
+  const [selectedTextReview, setSelectedTextReview] = useState<SelectedTextReviewResponse | null>(null);
+  const [selectionReviewDraft, setSelectionReviewDraft] = useState('');
   const [speechReport, setSpeechReport] = useState<SpeechPracticeReport | null>(null);
   const [speechFile, setSpeechFile] = useState<File | null>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -108,7 +113,6 @@ export function AppShell() {
     const detail = await api.paperDetail(paperId);
     setPaperDetail(detail);
     setQaResult(null);
-    setTranslationReview(null);
     setSpeechReport(null);
     setEditingGlossary((previous) => {
       const nextState: Record<string, { translation: string; explanation: string; is_locked: boolean }> = {};
@@ -159,11 +163,17 @@ export function AppShell() {
   }, [selectedPaperId]);
 
   useEffect(() => {
-    setManualTranslation('');
-    setTranslationReview(null);
     setSpeechReport(null);
     setSpeechFile(null);
   }, [selectedParagraph?.id]);
+
+  useEffect(() => {
+    setSelectedText('');
+    setSelectedTextExplain(null);
+    setSelectedTextTranslate(null);
+    setSelectedTextReview(null);
+    setSelectionReviewDraft('');
+  }, [selectedPaperId, selectedParagraph?.id]);
 
   useEffect(() => {
     if (!selectedPaperId || !paperDetail) {
@@ -301,15 +311,63 @@ export function AppShell() {
     });
   }
 
-  async function handleReviewTranslation(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedParagraph || !manualTranslation.trim()) {
+  function captureSelection() {
+    const selection = window.getSelection();
+    const text = selection?.toString().trim() ?? '';
+    if (!text) {
+      return;
+    }
+    setSelectedText(text);
+    setSelectedTextExplain(null);
+    setSelectedTextTranslate(null);
+    setSelectedTextReview(null);
+    setSelectionReviewDraft('');
+  }
+
+  async function handleTranslateSelectedText() {
+    if (!selectedText || !paperDetail) {
       return;
     }
     await runTask(async () => {
-      const result = await api.reviewTranslation(selectedParagraph.id, manualTranslation.trim());
-      setTranslationReview(result);
-      setNotice(`译文点评已完成；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`);
+      const result = await api.translateSelectedText({
+        text: selectedText,
+        paper_id: paperDetail.id,
+        paper_title: paperDetail.title || paperDetail.original_filename,
+      });
+      setSelectedTextTranslate(result);
+      setNotice(`已翻译所选文本；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`);
+    });
+  }
+
+  async function handleExplainSelectedText() {
+    if (!selectedText || !paperDetail) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.explainSelectedText({
+        text: selectedText,
+        paper_id: paperDetail.id,
+        paper_title: paperDetail.title || paperDetail.original_filename,
+      });
+      setSelectedTextExplain(result);
+      setNotice(`已解释所选文本；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`);
+    });
+  }
+
+  async function handleReviewSelectedText(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedText || !paperDetail || !selectionReviewDraft.trim()) {
+      return;
+    }
+    await runTask(async () => {
+      const result = await api.reviewSelectedText({
+        text: selectedText,
+        paper_id: paperDetail.id,
+        paper_title: paperDetail.title || paperDetail.original_filename,
+        user_translation: selectionReviewDraft.trim(),
+      });
+      setSelectedTextReview(result);
+      setNotice(`已点评所选文本译文；耗时 ${result.llm_step.duration_seconds.toFixed(1)}s${result.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}。`);
     });
   }
 
@@ -492,32 +550,8 @@ export function AppShell() {
 
   return (
     <main className="page-shell">
-      <section className="hero-card">
-        <div>
-          <p className="eyebrow">Round 1 MVP</p>
-          <h1>Paper Reading Tool</h1>
-          <p className="hero-copy">
-            私有、本地优先的论文阅读工作台，支持段落阅读、术语锁定、中文问答、人工翻译点评和朗读练习。
-          </p>
-        </div>
-        <div className="hero-status-grid">
-          <div className="status-chip">
-            <span>DeepSeek</span>
-            <strong>{capabilities?.deepseek_configured ? '已配置' : '未配置'}</strong>
-          </div>
-          <div className="status-chip">
-            <span>faster-whisper</span>
-            <strong>{capabilities?.faster_whisper_available ? '可用' : '未安装'}</strong>
-          </div>
-          <div className="status-chip">
-            <span>Azure adapter</span>
-            <strong>{capabilities?.azure_pronunciation_enabled ? '已启用' : '已禁用'}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section className="grid-layout">
-        <aside className="panel left-rail">
+      <section className="reader-shell">
+        <aside className="panel library-rail">
           <div className="panel-header">
             <h2>Library</h2>
             <span>{papers.length} 篇</span>
@@ -566,7 +600,7 @@ export function AppShell() {
           </div>
         </aside>
 
-        <section className="panel main-panel">
+        <section className="panel reader-panel">
           {paperDetail ? (
             <>
               <div className="panel-header spread">
@@ -577,67 +611,174 @@ export function AppShell() {
                   </p>
                 </div>
                 <div className="inline-actions">
-                  <button type="button" onClick={() => void handleTranslatePaper(false)} disabled={loading}>
-                    翻译待处理段落
+                  <button type="button" className="ghost" disabled>
+                    DeepSeek {capabilities?.deepseek_configured ? '已配置' : '未配置'}
                   </button>
-                  <button type="button" className="ghost" onClick={() => void handleTranslatePaper(true)} disabled={loading}>
-                    重建整篇翻译
+                  <button type="button" className="ghost" disabled>
+                    faster-whisper {capabilities?.faster_whisper_available ? '可用' : '未安装'}
                   </button>
                 </div>
               </div>
 
               {paperDetail.error_message ? <p className="error-banner">{paperDetail.error_message}</p> : null}
 
-              <div className="reader-layout">
-                <div className="paragraph-nav">
+              <div className="reader-workspace">
+                <div className="reader-pane" onMouseUp={captureSelection}>
                   {paperDetail.paragraphs.map((paragraph, index) => (
-                    <button
+                    <article
                       key={paragraph.id}
-                      type="button"
-                      className={`paragraph-pill ${index === selectedParagraphIndex ? 'active' : ''}`}
+                      className={`reader-block ${index === selectedParagraphIndex ? 'active' : ''}`}
                       onClick={() => setSelectedParagraphIndex(index)}
                     >
-                      <span>P{index + 1}</span>
-                      <small>{paragraph.section_title}</small>
-                      <small>{paragraphStatusLabel(paragraph.translation_label)}</small>
-                    </button>
+                      <div className="reader-block-meta">
+                        <span>P{index + 1}</span>
+                        <span>{paragraph.section_title}</span>
+                        <span>{paragraphStatusLabel(paragraph.translation_label)}</span>
+                        <span>p.{paragraph.page_number}</span>
+                      </div>
+                      <p className="reader-block-source">{paragraph.original_text}</p>
+                      {paragraph.translated_text ? <p className="reader-block-translation">{paragraph.translated_text}</p> : null}
+                    </article>
                   ))}
                 </div>
 
-                <div className="paragraph-reader">
-                  {selectedParagraph ? (
-                    <>
-                      <div className="paragraph-header">
-                        <div>
-                          <p className="eyebrow">{selectedParagraph.section_title}</p>
-                          <h3>Paragraph {selectedParagraph.paragraph_index + 1}</h3>
-                          <p className="meta-line">{paragraphStatusLabel(selectedParagraph.translation_label)}；整篇状态：{paperStatusLabel(paperDetail.translation_overview.paper_status)}</p>
-                        </div>
-                        <div className="inline-actions">
-                          <span className="page-chip">Page {selectedParagraph.page_number}</span>
-                          <button type="button" className="ghost" onClick={() => void handleTranslateParagraph()} disabled={loading}>
-                            只翻译本段
-                          </button>
-                          <button type="button" className="ghost" onClick={() => void handleRefreshGlossary()} disabled={loading || !paperDetail}>
-                            单独刷新术语表
-                          </button>
-                        </div>
+                <aside className="selection-panel">
+                  <div className="panel-header">
+                    <h2>Selection</h2>
+                    <span>{selectedText ? `${selectedText.length} 字符` : '未选中'}</span>
+                  </div>
+                  <p className="selection-preview">{selectedText || '请在中央阅读区用鼠标选择一个词、一个句子或一个段落。'}</p>
+                  <div className="inline-actions">
+                    <button type="button" onClick={() => void handleTranslateSelectedText()} disabled={loading || !selectedText}>
+                      翻译所选文本
+                    </button>
+                    <button type="button" className="ghost" onClick={() => void handleExplainSelectedText()} disabled={loading || !selectedText}>
+                      解释所选文本
+                    </button>
+                    <button type="button" className="ghost" onClick={() => void handleTranslateParagraph()} disabled={loading || !selectedParagraph}>
+                      只翻译当前段
+                    </button>
+                    <button type="button" className="ghost" onClick={() => void handleRefreshGlossary()} disabled={loading || !paperDetail}>
+                      单独刷新术语表
+                    </button>
+                  </div>
+
+                  {selectedTextTranslate ? (
+                    <div className="result-card">
+                      <p className="result-score">所选翻译 · {selectedTextTranslate.llm_step.duration_seconds.toFixed(1)}s</p>
+                      <p>{selectedTextTranslate.translation}</p>
+                    </div>
+                  ) : null}
+
+                  {selectedTextExplain ? (
+                    <div className="result-card">
+                      <p className="result-score">所选解释 · {selectedTextExplain.llm_step.duration_seconds.toFixed(1)}s</p>
+                      <p>{selectedTextExplain.explanation}</p>
+                      <div className="analysis-list">
+                        {selectedTextExplain.key_points.map((item, index) => (
+                          <article key={`${item}-${index}`} className="analysis-card">
+                            <p>{item}</p>
+                          </article>
+                        ))}
                       </div>
-                      <div className="parallel-columns">
-                        <article>
-                          <h4>English</h4>
-                          <p>{selectedParagraph.original_text}</p>
+                    </div>
+                  ) : null}
+
+                  <form className="stack-form" onSubmit={handleReviewSelectedText}>
+                    <label className="field-label">对所选文本写出你的中文翻译</label>
+                    <textarea
+                      rows={5}
+                      value={selectionReviewDraft}
+                      onChange={(event) => setSelectionReviewDraft(event.target.value)}
+                      placeholder="选中文本后，在这里输入你对该词、句或段的中文翻译。"
+                    />
+                    <button type="submit" disabled={loading || !selectedText || !selectionReviewDraft.trim()}>
+                      点评所选译文
+                    </button>
+                  </form>
+
+                  {selectedTextReview ? (
+                    <div className="result-card">
+                      <p className="result-score">所选点评 · {selectedTextReview.score} 分 · {selectedTextReview.llm_step.duration_seconds.toFixed(1)}s</p>
+                      <p>{selectedTextReview.explanation}</p>
+                      <p>准确度：{selectedTextReview.dimension_scores.accuracy} · 流畅度：{selectedTextReview.dimension_scores.fluency} · 术语一致性：{selectedTextReview.dimension_scores.terminology}</p>
+                    </div>
+                  ) : null}
+
+                  <div className="panel-header">
+                    <h2>Pronunciation</h2>
+                    <span>当前段落参考</span>
+                  </div>
+                  <form className="stack-form" onSubmit={handleSpeechPractice}>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      onChange={(event: ChangeEvent<HTMLInputElement>) => setSpeechFile(event.target.files?.[0] ?? null)}
+                    />
+                    <div className="inline-actions">
+                      <button type="button" className="ghost" onClick={() => void startRecording()} disabled={loading || isRecording || !selectedParagraph}>
+                        开始录音
+                      </button>
+                      <button type="button" className="ghost" onClick={stopRecording} disabled={loading || !isRecording}>
+                        停止录音
+                      </button>
+                      <button type="submit" disabled={loading || !selectedParagraph}>
+                        分析当前段朗读
+                      </button>
+                    </div>
+                    <p className="muted">
+                      {selectedText
+                        ? '当前语音练习仍以当前段落为参考文本；若你只选中了其中一部分，请先关注该片段的发音。'
+                        : '当前语音练习以当前段落为参考文本。'}
+                    </p>
+                  </form>
+                  {speechReport ? (
+                    <div className="result-card">
+                      <p className="result-score">准确度：{speechReport.accuracy_score} / WER：{speechReport.wer}</p>
+                      <p>{speechReport.transcript || '没有返回可用转写文本。'}</p>
+                    </div>
+                  ) : null}
+
+                  <div className="panel-header">
+                    <h2>Glossary</h2>
+                    <span>{paperDetail.glossary.length} 项</span>
+                  </div>
+                  <div className="glossary-list">
+                    {paperDetail.glossary.map((term) => {
+                      const draft = editingGlossary[term.id] ?? {
+                        translation: term.translation,
+                        explanation: term.explanation,
+                        is_locked: term.is_locked,
+                      };
+                      return (
+                        <article key={term.id} className="glossary-card">
+                          <strong>{term.term}</strong>
+                          <input
+                            type="text"
+                            value={draft.translation}
+                            onChange={(event) => updateGlossaryDraft(term.id, { translation: event.target.value })}
+                          />
+                          <textarea
+                            rows={2}
+                            value={draft.explanation}
+                            onChange={(event) => updateGlossaryDraft(term.id, { explanation: event.target.value })}
+                          />
+                          <label className="checkbox-row">
+                            <input
+                              type="checkbox"
+                              checked={draft.is_locked}
+                              onChange={(event) => updateGlossaryDraft(term.id, { is_locked: event.target.checked })}
+                            />
+                            <span>锁定术语</span>
+                          </label>
+                          <button type="button" onClick={() => void saveGlossaryTerm(term)} disabled={loading || !draft.translation.trim()}>
+                            保存术语
+                          </button>
                         </article>
-                        <article>
-                          <h4>Chinese</h4>
-                          <p>{selectedParagraph.translated_text || '当前还没有中文译文。'}</p>
-                        </article>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="empty-hint">这篇论文还没有可读段落。</p>
-                  )}
-                </div>
+                      );
+                    })}
+                  </div>
+                </aside>
               </div>
             </>
           ) : (
@@ -648,92 +789,61 @@ export function AppShell() {
           )}
         </section>
 
-        <aside className="panel right-rail">
+        <aside className="panel qa-rail">
           <div className="panel-header">
-            <h2>Glossary</h2>
-            <span>{paperDetail?.glossary.length ?? 0} 项</span>
+            <h2>中文问答</h2>
+            <span>右侧常驻</span>
+          </div>
+          <form className="stack-form" onSubmit={handleAskQuestion}>
+            <textarea
+              rows={4}
+              value={qaQuestion}
+              onChange={(event) => setQaQuestion(event.target.value)}
+              placeholder="请围绕当前论文提问，例如：方法部分第一步在做什么？"
+            />
+            <button type="submit" disabled={loading || !paperDetail}>提交问题</button>
+          </form>
+          {qaResult ? (
+            <div className="result-card">
+              <p className="result-score">
+                置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}
+                {qaResult.llm_step ? ` · ${qaResult.llm_step.duration_seconds.toFixed(1)}s` : ' · 本地检索'}
+              </p>
+              <p>{qaResult.answer}</p>
+              <div className="citation-list">
+                {qaResult.contexts.map((context) => (
+                  <article key={context.id} className="citation-card">
+                    <strong>{context.section_title} · p.{context.page_number}</strong>
+                    <p>{context.original_text}</p>
+                    {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
+                  </article>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="empty-hint">问答固定放在右侧，避免打断阅读主流程。</p>
+          )}
+
+          <div className="panel-header">
+            <h2>Global Library</h2>
+            <span>{globalGlossary.length} 项</span>
           </div>
           <div className="inline-actions">
             <button type="button" className="ghost" onClick={() => void handleExportLockedGlossary()} disabled={loading || !paperDetail}>
               导出锁定术语
             </button>
             <button type="button" className="ghost" onClick={() => void handlePreviewApplyGlobalGlossary(false)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
-              预览应用结果
-            </button>
-            <button type="button" className="ghost" onClick={() => void handlePreviewApplyGlobalGlossary(true)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
-              预览强制覆盖
+              预览应用
             </button>
             <button type="button" className="ghost" onClick={() => void handleApplyGlobalGlossary(false)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
-              应用全局术语库
-            </button>
-            <button type="button" className="ghost" onClick={() => void handleApplyGlobalGlossary(true)} disabled={loading || !paperDetail || globalGlossary.length === 0}>
-              强制覆盖导入
+              应用术语库
             </button>
           </div>
           {applyPreview ? (
             <div className="result-card">
-              <p className="result-score">
-                预览模式：{applyPreview.force ? '强制覆盖' : '保守导入'} · 全局术语 {applyPreview.global_library_count} 项
-              </p>
-              <p>
-                新增 {applyPreview.to_insert_count} 项 · 更新 {applyPreview.to_update_count} 项 · 强制覆盖 {applyPreview.to_force_update_count} 项 · 跳过 {applyPreview.skipped_count} 项
-              </p>
-              <div className="analysis-list">
-                {applyPreview.results.map((item) => (
-                  <article key={`${item.global_term_id}-${item.action}`} className="analysis-card">
-                    <strong>{item.term} · {item.action}</strong>
-                    <p>全局翻译：{item.translation || '-'}</p>
-                    <p>原因：{item.reason}</p>
-                    <p>当前论文术语：{item.existing_term ? `${item.existing_term.translation || '-'}${item.existing_term.is_locked ? ' · 已锁定' : ''}` : '当前论文中不存在'}</p>
-                  </article>
-                ))}
-              </div>
+              <p className="result-score">预览：新增 {applyPreview.to_insert_count} · 更新 {applyPreview.to_update_count} · 跳过 {applyPreview.skipped_count}</p>
             </div>
           ) : null}
-          <div className="glossary-list">
-            {paperDetail?.glossary.map((term) => {
-              const draft = editingGlossary[term.id] ?? {
-                translation: term.translation,
-                explanation: term.explanation,
-                is_locked: term.is_locked,
-              };
-              return (
-                <article key={term.id} className="glossary-card">
-                  <strong>{term.term}</strong>
-                  <label className="field-label">中文术语</label>
-                  <input
-                    type="text"
-                    value={draft.translation}
-                    onChange={(event) => updateGlossaryDraft(term.id, { translation: event.target.value })}
-                  />
-                  <label className="field-label">说明</label>
-                  <textarea
-                    rows={3}
-                    value={draft.explanation}
-                    onChange={(event) => updateGlossaryDraft(term.id, { explanation: event.target.value })}
-                  />
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={draft.is_locked}
-                      onChange={(event) => updateGlossaryDraft(term.id, { is_locked: event.target.checked })}
-                    />
-                    <span>锁定该术语翻译，后续段落与问答优先使用</span>
-                  </label>
-                  <p className="muted">{term.is_user_edited ? '已人工编辑' : '当前为模型抽取结果'}{draft.is_locked ? ' · 已锁定' : ''}</p>
-                  <button type="button" onClick={() => void saveGlossaryTerm(term)} disabled={loading || !draft.translation.trim()}>
-                    保存术语
-                  </button>
-                </article>
-              );
-            })}
-            {!paperDetail?.glossary.length ? <p className="empty-hint">完成部分翻译后，这里会出现术语表。</p> : null}
-          </div>
-
-          <div className="panel-header">
-            <h2>Global Library</h2>
-            <span>{globalGlossary.length} 项</span>
-          </div>
           <div className="glossary-list">
             {globalGlossary.map((term) => {
               const draft = editingGlobalGlossary[term.id] ?? {
@@ -776,142 +886,6 @@ export function AppShell() {
             {globalGlossary.length === 0 ? <p className="empty-hint">全局术语库当前为空，可先从某篇论文导出锁定术语。</p> : null}
           </div>
         </aside>
-      </section>
-
-      <section className="workspace-grid">
-        <section className="panel task-panel">
-          <div className="panel-header">
-            <h2>中文问答</h2>
-            <span>默认中文回答，FTS5 先检索</span>
-          </div>
-          <form className="stack-form" onSubmit={handleAskQuestion}>
-            <textarea
-              rows={4}
-              value={qaQuestion}
-              onChange={(event) => setQaQuestion(event.target.value)}
-              placeholder="请用中文提问，例如：这篇论文的方法验证了什么？"
-            />
-            <button type="submit" disabled={loading || !paperDetail}>提交问题</button>
-          </form>
-          {qaResult ? (
-            <div className="result-card">
-              <p className="result-score">
-                置信度：{qaResult.confidence} · 回答语言：{qaResult.answer_language}
-                {qaResult.llm_step ? ` · ${qaResult.llm_step.duration_seconds.toFixed(1)}s` : ' · 本地检索'}
-              </p>
-              <p>{qaResult.answer}</p>
-              <div className="citation-list">
-                {qaResult.contexts.map((context) => (
-                  <article key={context.id} className="citation-card">
-                    <strong>{context.section_title} · p.{context.page_number}</strong>
-                    <p>{context.original_text}</p>
-                    {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="panel task-panel">
-          <div className="panel-header">
-            <h2>人工翻译点评</h2>
-            <span>更关注术语一致性与学术表达</span>
-          </div>
-          <form className="stack-form" onSubmit={handleReviewTranslation}>
-            <textarea
-              rows={6}
-              value={manualTranslation}
-              onChange={(event) => setManualTranslation(event.target.value)}
-              placeholder="请写出你对当前段落的中文翻译。"
-            />
-            <button type="submit" disabled={loading || !selectedParagraph}>提交点评</button>
-          </form>
-          {translationReview ? (
-            <div className="result-card">
-              <p className="result-score">
-                总分：{translationReview.score} · {translationReview.llm_step.duration_seconds.toFixed(1)}s
-              </p>
-              <p>准确度：{translationReview.dimension_scores.accuracy} · 流畅度：{translationReview.dimension_scores.fluency} · 术语一致性：{translationReview.dimension_scores.terminology}</p>
-              <p>{translationReview.explanation}</p>
-              <h4>优点</h4>
-              <div className="analysis-list">
-                {translationReview.strengths.map((item, index) => (
-                  <article key={`${item}-${index}`} className="analysis-card">
-                    <p>{item}</p>
-                  </article>
-                ))}
-              </div>
-              <h4>优先改进</h4>
-              <div className="analysis-list">
-                {translationReview.priority_improvements.map((item, index) => (
-                  <article key={`${item}-${index}`} className="analysis-card">
-                    <p>{item}</p>
-                  </article>
-                ))}
-              </div>
-              <h4>修正译文</h4>
-              <p>{translationReview.corrected_translation}</p>
-              <h4>错误分析</h4>
-              <div className="analysis-list">
-                {translationReview.error_analysis.map((item, index) => (
-                  <article key={`${item.issue}-${index}`} className="analysis-card">
-                    <strong>{item.issue}{item.severity ? ` · ${item.severity}` : ''}</strong>
-                    <p>原文片段：{item.source_fragment || '-'}</p>
-                    <p>你的表达：{item.user_fragment || '-'}</p>
-                    <p>建议：{item.advice || '-'}</p>
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </section>
-
-        <section className="panel task-panel">
-          <div className="panel-header">
-            <h2>朗读练习</h2>
-            <span>Round 1 仍然只用本地转写</span>
-          </div>
-          <form className="stack-form" onSubmit={handleSpeechPractice}>
-            <input
-              type="file"
-              accept="audio/*"
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setSpeechFile(event.target.files?.[0] ?? null)}
-            />
-            <div className="inline-actions">
-              <button type="button" className="ghost" onClick={() => void startRecording()} disabled={loading || isRecording || !selectedParagraph}>
-                开始录音
-              </button>
-              <button type="button" className="ghost" onClick={stopRecording} disabled={loading || !isRecording}>
-                停止录音
-              </button>
-            </div>
-            <button type="submit" disabled={loading || !selectedParagraph}>分析音频</button>
-          </form>
-          <p className="muted">
-            {speechFile ? `当前音频：${speechFile.name}` : '可以上传音频，也可以直接在浏览器中录音。'}
-          </p>
-          <p className="muted">
-            {recordingSupported
-              ? '当前浏览器支持直接录音。'
-              : '当前浏览器不支持直接录音，但仍可上传音频文件。'}
-          </p>
-          {speechReport ? (
-            <div className="result-card">
-              <p className="result-score">准确度：{speechReport.accuracy_score} / WER：{speechReport.wer}</p>
-              <h4>转写结果</h4>
-              <p>{speechReport.transcript || '没有返回可用转写文本。'}</p>
-              <h4>反馈</h4>
-              <div className="analysis-list">
-                {speechReport.feedback.map((item, index) => (
-                  <article key={`${item}-${index}`} className="analysis-card">
-                    <p>{item}</p>
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </section>
       </section>
 
       {notice ? <div className="notice-banner">{notice}</div> : null}
