@@ -687,6 +687,20 @@ textarea {
   gap: 10px;
 }
 
+.assistant-cost-note {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.assistant-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
 .assistant-mode-chip {
   justify-self: start;
   margin: 0;
@@ -696,6 +710,11 @@ textarea {
   background: var(--surface-soft);
   color: var(--text-soft);
   font-size: 0.75rem;
+}
+
+.assistant-answer-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .assistant-section {

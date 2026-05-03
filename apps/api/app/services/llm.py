@@ -105,6 +105,8 @@ class DeepSeekClient:
 
 client = DeepSeekClient()
 
+DEEP_ASSISTANT_PROMPT_VERSION = "deep-assistant-v1"
+
 
 def _coerce_score(value: Any) -> int:
     try:
@@ -119,6 +121,268 @@ def _coerce_confidence(value: Any) -> str:
     if candidate in {"high", "medium", "low"}:
         return candidate
     return "low"
+
+
+def _json_hash(payload: Any) -> str:
+    serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _coerce_string_list(value: Any, limit: int = 6) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    results: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text:
+            results.append(text[:500])
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _coerce_dict_list(value: Any, limit: int = 12) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    results: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        for key, raw_value in item.items():
+            key_text = str(key or "").strip()
+            if not key_text:
+                continue
+            if isinstance(raw_value, (str, int, float, bool)) or raw_value is None:
+                cleaned[key_text] = raw_value
+            elif isinstance(raw_value, list):
+                cleaned[key_text] = _coerce_string_list(raw_value, limit=8)
+            elif isinstance(raw_value, dict):
+                cleaned[key_text] = {
+                    str(nested_key): nested_value
+                    for nested_key, nested_value in raw_value.items()
+                    if isinstance(nested_value, (str, int, float, bool)) or nested_value is None
+                }
+        if cleaned:
+            results.append(cleaned)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _deep_assistant_system_prompt() -> str:
+    return (
+        "你是严谨的学术论文阅读与检索助手。必须用简体中文回答。"
+        "你只能使用用户提供的证据：当前论文摘录、选中 PDF 文本、已解析参考文献、合法链接元数据、"
+        "相似论文检索结果、外部学术检索结果、锁定术语表。"
+        "不得编造事实、引用、论文、作者、年份、venue、DOI、arXiv ID、URL 或合法 PDF 链接。"
+        "除非证据中的合法元数据明确给出 PDF 链接，否则不得声称存在合法 PDF。"
+        "DOI 页面只能称为合法访问入口，不能称为 PDF 下载。"
+        "证据不足时必须明确说：根据当前论文内容和已检索资料，无法可靠判断。"
+        "回答必须区分论文内证据、外部检索结果、综合解释、不确定或无法确认的信息。"
+        "可以说明分析依据、判断依据或证据来自哪里，但不要输出隐藏推理过程或 chain-of-thought。"
+        "返回严格 JSON，不要 markdown 代码围栏，不要额外解释。"
+    )
+
+
+def _intent_structure_requirements(intent: str) -> list[str]:
+    if intent == "paper_summary":
+        return ["研究问题", "核心方法", "数据/实验", "主要发现", "贡献", "局限", "适合继续追问的问题"]
+    if intent == "method_explanation":
+        return ["方法直觉", "pipeline / 步骤", "关键模块", "输入输出", "为什么这样设计", "可能弱点", "与常见方法的区别"]
+    if intent == "contributions_limitations":
+        return ["作者声称的贡献", "由实验支撑的贡献", "明确写出的局限", "根据方法/实验可推断的局限", "后续研究方向"]
+    if intent == "references_lookup":
+        return ["参考文献条目", "DOI / arXiv / OA / publisher links", "哪些链接是合法 PDF", "哪些只是合法访问入口", "哪些参考文献缺少合法链接"]
+    if intent == "related_papers":
+        return ["只列真实返回的论文", "title", "authors/year/venue if available", "why related", "legal link if available", "source"]
+    if intent == "external_scholarly_search":
+        return ["已检索到的结果", "推荐阅读顺序", "与当前论文的关系", "检索局限"]
+    return ["直接回答用户问题", "说明论文内证据", "说明证据不足处", "给出可继续追问的问题"]
+
+
+def _deep_assistant_user_prompt(
+    *,
+    paper_id: str,
+    user_question: str,
+    detected_intent: str,
+    mode: str,
+    selected_text: str,
+    paper_metadata: dict[str, Any],
+    context_pack: dict[str, Any],
+    locked_glossary_terms: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    related_papers: list[dict[str, Any]] | None = None,
+    external_results: list[dict[str, Any]] | None = None,
+    legal_link_data: list[dict[str, Any]] | None = None,
+) -> str:
+    selected_hash = hashlib.sha256(selected_text.encode("utf-8")).hexdigest()
+    context_hash = _json_hash(context_pack)
+    external_hash = _json_hash(
+        {
+            "references": references or [],
+            "related_papers": related_papers or [],
+            "external_results": external_results or [],
+            "legal_link_data": legal_link_data or [],
+        }
+    )
+    payload = {
+        "prompt_version": DEEP_ASSISTANT_PROMPT_VERSION,
+        "cache_identity": {
+            "paper_id": paper_id,
+            "question": user_question,
+            "intent": detected_intent,
+            "mode": mode,
+            "selected_text_sha256": selected_hash,
+            "context_pack_sha256": context_hash,
+            "external_results_sha256": external_hash,
+        },
+        "task": {
+            "user_question": user_question,
+            "detected_intent": detected_intent,
+            "answer_language": "zh-CN",
+            "required_structure": _intent_structure_requirements(detected_intent),
+        },
+        "strict_output_schema": {
+            "answer": "string; Simplified Chinese; include the required intent structure when applicable",
+            "confidence": "high|medium|low",
+            "evidence": [
+                {
+                    "source": "paper|reference|related_paper|external_search|legal_link",
+                    "id": "provided id/title/url only",
+                    "quote": "short supporting excerpt if provided",
+                    "reason": "why it supports the answer",
+                }
+            ],
+            "paper_evidence": [
+                {
+                    "id": "provided paper context id only",
+                    "section_title": "provided section title",
+                    "page_number": "provided page number",
+                    "quote": "short excerpt from provided paper text",
+                    "reason": "why it matters",
+                }
+            ],
+            "external_evidence": [
+                {
+                    "source": "semantic_scholar|arxiv|crossref|unpaywall|parsed|disabled|unavailable",
+                    "title": "provided title only",
+                    "url": "provided URL only",
+                    "reason": "why it matters",
+                }
+            ],
+            "limitations": "string; uncertainty and evidence gaps",
+            "suggested_next_questions": ["short Chinese question"],
+            "answer_language": "zh-CN",
+        },
+        "paper_metadata": paper_metadata,
+        "locked_glossary_terms": locked_glossary_terms or [],
+        "context_pack": context_pack,
+        "references": references or [],
+        "related_papers": related_papers or [],
+        "external_scholarly_search_results": external_results or [],
+        "legal_link_data": legal_link_data or [],
+        "safety_rules": [
+            "Use only provided evidence.",
+            "Do not invent papers, citations, DOI, arXiv IDs, URLs, or legal PDF links.",
+            "If external search is disabled or unavailable, state that and do not recommend fabricated papers.",
+            "Never label a DOI page as a PDF download.",
+            "Clearly state uncertainty when evidence is insufficient.",
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def cache_key_for_deep_assistant_answer(
+    *,
+    paper_id: str,
+    user_question: str,
+    detected_intent: str,
+    mode: str,
+    selected_text: str,
+    paper_metadata: dict[str, Any],
+    context_pack: dict[str, Any],
+    locked_glossary_terms: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    related_papers: list[dict[str, Any]] | None = None,
+    external_results: list[dict[str, Any]] | None = None,
+    legal_link_data: list[dict[str, Any]] | None = None,
+) -> str:
+    return client._cache_key(
+        _deep_assistant_system_prompt(),
+        _deep_assistant_user_prompt(
+            paper_id=paper_id,
+            user_question=user_question,
+            detected_intent=detected_intent,
+            mode=mode,
+            selected_text=selected_text,
+            paper_metadata=paper_metadata,
+            context_pack=context_pack,
+            locked_glossary_terms=locked_glossary_terms,
+            references=references,
+            related_papers=related_papers,
+            external_results=external_results,
+            legal_link_data=legal_link_data,
+        ),
+        0.2,
+    )
+
+
+def synthesize_deep_assistant_answer(
+    *,
+    paper_id: str,
+    user_question: str,
+    detected_intent: str,
+    selected_text: str = "",
+    paper_metadata: dict[str, Any],
+    context_pack: dict[str, Any],
+    locked_glossary_terms: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    related_papers: list[dict[str, Any]] | None = None,
+    external_results: list[dict[str, Any]] | None = None,
+    legal_link_data: list[dict[str, Any]] | None = None,
+    mode: str = "smart",
+) -> dict[str, Any]:
+    schema_hint = (
+        '{"answer":"...","confidence":"high|medium|low","evidence":[],"paper_evidence":[],'
+        '"external_evidence":[],"limitations":"...","suggested_next_questions":["..."],"answer_language":"zh-CN"}'
+    )
+    content = client.chat(
+        _deep_assistant_system_prompt(),
+        _deep_assistant_user_prompt(
+            paper_id=paper_id,
+            user_question=user_question,
+            detected_intent=detected_intent,
+            mode=mode,
+            selected_text=selected_text,
+            paper_metadata=paper_metadata,
+            context_pack=context_pack,
+            locked_glossary_terms=locked_glossary_terms,
+            references=references,
+            related_papers=related_papers,
+            external_results=external_results,
+            legal_link_data=legal_link_data,
+        ),
+        temperature=0.2,
+        timeout_seconds=max(client.timeout, 90.0),
+    )
+    payload, _used_repair = parse_json_payload_with_repair(content, schema_hint)
+    if not isinstance(payload, dict):
+        payload = {}
+    answer = str(payload.get("answer") or "").strip()
+    if not answer:
+        answer = "根据当前论文内容和已检索资料，无法可靠判断。"
+    return {
+        "answer": answer,
+        "confidence": _coerce_confidence(payload.get("confidence", "low")),
+        "evidence": _coerce_dict_list(payload.get("evidence"), limit=16),
+        "paper_evidence": _coerce_dict_list(payload.get("paper_evidence"), limit=12),
+        "external_evidence": _coerce_dict_list(payload.get("external_evidence"), limit=12),
+        "limitations": str(payload.get("limitations") or "").strip(),
+        "suggested_next_questions": _coerce_string_list(payload.get("suggested_next_questions"), limit=6),
+        "answer_language": "zh-CN",
+        "used_llm": True,
+    }
 
 
 def _review_translation_system_prompt(glossary_terms: list[dict[str, Any]] | None = None) -> str:

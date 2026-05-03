@@ -72,6 +72,7 @@ class PaperAssistantRequest(BaseModel):
     question: str
     selected_text: str = ""
     intent: str = "auto"
+    mode: str = "smart"
     limit: int = 8
 
 
@@ -326,6 +327,7 @@ async def paper_assistant_route(paper_id: str, request: PaperAssistantRequest) -
             question=request.question,
             selected_text=request.selected_text,
             intent=request.intent,
+            mode=request.mode,
             limit=request.limit,
         )
     except PaperNotFoundError as exc:

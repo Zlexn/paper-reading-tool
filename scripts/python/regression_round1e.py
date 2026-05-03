@@ -11,6 +11,7 @@ from app.db import init_db
 from app.services.papers import (
     answer_question,
     apply_global_glossary_to_paper,
+    build_assistant_context_pack,
     delete_global_glossary_term,
     export_locked_terms_to_global_library,
     export_paper_glossary,
@@ -27,7 +28,7 @@ from app.services.papers import (
     update_global_glossary_term,
     update_glossary_term,
 )
-from app.services.llm import _review_translation_system_prompt
+from app.services.llm import _review_translation_system_prompt, cache_key_for_deep_assistant_answer
 
 
 def latest_demo_paper_id(db_path: Path) -> str:
@@ -154,13 +155,49 @@ def main() -> None:
     qa = answer_question(paper_id, "What does the method validate?", top_k=3)
     related = search_related_papers(paper_id, query="这个论文相似的论文还有哪些？", limit=5, enable_network=False)
     references = get_paper_references(paper_id, enable_network=False)
-    assistant_related = paper_assistant(paper_id, "给我推荐几篇跟这个文章类似方向的内容", intent="auto")
-    assistant_references = paper_assistant(paper_id, "参考文献下载链接", intent="auto")
-    assistant_external = paper_assistant(paper_id, "帮我搜一下这个领域最新论文", intent="auto")
-    assistant_summary = paper_assistant(paper_id, "总结这篇论文", intent="auto")
-    assistant_method = paper_assistant(paper_id, "这篇论文的方法是什么？", intent="auto")
-    assistant_limits = paper_assistant(paper_id, "这篇论文的贡献和不足是什么？", intent="auto")
-    assistant_ordinary = paper_assistant(paper_id, "What does the method validate?", intent="auto")
+    assistant_smart_no_key = paper_assistant(paper_id, "总结这篇论文", intent="auto", mode="smart")
+    assistant_related = paper_assistant(paper_id, "给我推荐几篇跟这个文章类似方向的内容", intent="auto", mode="local")
+    assistant_references = paper_assistant(paper_id, "参考文献下载链接", intent="auto", mode="local")
+    assistant_external = paper_assistant(paper_id, "帮我搜一下这个领域最新论文", intent="auto", mode="local")
+    assistant_summary = paper_assistant(paper_id, "总结这篇论文", intent="auto", mode="local")
+    assistant_method = paper_assistant(paper_id, "这篇论文的方法是什么？", intent="auto", mode="local")
+    assistant_limits = paper_assistant(paper_id, "这篇论文的贡献和不足是什么？", intent="auto", mode="local")
+    assistant_ordinary = paper_assistant(paper_id, "What does the method validate?", intent="auto", mode="local")
+    context_pack = build_assistant_context_pack(
+        paper_id,
+        "总结这篇论文",
+        "paper_summary",
+        selected_text="",
+        limit=8,
+        paper_metadata={
+            "paper_id": paper_id,
+            "title": detail_after["title"],
+            "authors": detail_after["authors"],
+        },
+        locked_glossary=[],
+        references=[],
+        related_papers=[],
+        external_results=[],
+        legal_links=[],
+    )
+    assistant_cache_key = cache_key_for_deep_assistant_answer(
+        paper_id=paper_id,
+        user_question="总结这篇论文",
+        detected_intent="paper_summary",
+        mode="smart",
+        selected_text="",
+        paper_metadata={
+            "paper_id": paper_id,
+            "title": detail_after["title"],
+            "authors": detail_after["authors"],
+        },
+        context_pack=context_pack,
+        locked_glossary_terms=[],
+        references=[],
+        related_papers=[],
+        external_results=[],
+        legal_link_data=[],
+    )
     review_prompt = _review_translation_system_prompt()
 
     checks = {
@@ -180,13 +217,20 @@ def main() -> None:
         "references_count": len(references["references"]),
         "references_message": references["message"],
         "assistant_related_intent": assistant_related["intent"],
+        "assistant_related_mode": assistant_related["mode"],
         "assistant_related_count": len(assistant_related["related_papers"]),
         "assistant_references_intent": assistant_references["intent"],
         "assistant_references_count": len(assistant_references["references"]),
+        "assistant_references_legal_links_count": len(assistant_references["legal_links"]),
         "assistant_external_intent": assistant_external["intent"],
         "assistant_external_count": len(assistant_external["external_results"]),
         "assistant_external_message": assistant_external["message"],
+        "assistant_smart_no_key_mode": assistant_smart_no_key["mode"],
+        "assistant_smart_no_key_used_llm": assistant_smart_no_key["used_llm"],
+        "assistant_smart_no_key_fallback_available": assistant_smart_no_key["fallback_available"],
+        "assistant_smart_no_key_answer": assistant_smart_no_key["answer"],
         "assistant_summary_intent": assistant_summary["intent"],
+        "assistant_summary_used_llm": assistant_summary["used_llm"],
         "assistant_summary_evidence_count": len(assistant_summary["evidence"]),
         "assistant_method_intent": assistant_method["intent"],
         "assistant_method_evidence_count": len(assistant_method["evidence"]),
@@ -197,6 +241,10 @@ def main() -> None:
         "intent_related_direct": route_assistant_intent("给我推荐几篇跟这个文章类似方向的内容", "auto"),
         "intent_references_direct": route_assistant_intent("参考文献下载链接", "auto"),
         "intent_external_direct": route_assistant_intent("帮我搜一下这个领域最新论文", "auto"),
+        "context_pack_keys": sorted(context_pack.keys()),
+        "context_pack_budget": context_pack["context_budget"],
+        "assistant_cache_key_length": len(assistant_cache_key),
+        "assistant_cache_key_secret_free": all(secret not in assistant_cache_key for secret in ("DEEPSEEK", "SEMANTIC", "UNPAYWALL", "sk-", "api_key")),
         "review_prompt_requires_chinese": "Simplified Chinese" in review_prompt and "MUST" in review_prompt and "中文" in review_prompt,
         "glossary_count": len(detail_after["glossary"]),
         "glossary_lock_update_attempted": bool(first_glossary_id),
@@ -243,6 +291,8 @@ def main() -> None:
         raise RuntimeError("Expected references response to avoid fabricated link wording")
     if checks["assistant_related_intent"] != "related_papers":
         raise RuntimeError("Expected assistant to route similar-paper query to related_papers")
+    if checks["assistant_related_mode"] != "local":
+        raise RuntimeError("Expected local fallback mode to be explicit")
     if checks["assistant_related_count"] != 0:
         raise RuntimeError("Expected no fabricated related papers in assistant offline path")
     if checks["assistant_references_intent"] != "references_lookup":
@@ -253,8 +303,18 @@ def main() -> None:
         raise RuntimeError("Expected no fabricated external scholarly search papers in no-network regression")
     if "离线" not in checks["assistant_external_message"] and "不会" not in checks["assistant_external_message"]:
         raise RuntimeError("Expected clean no-network external scholarly search message")
+    if checks["assistant_smart_no_key_mode"] != "smart":
+        raise RuntimeError("Expected smart mode to remain explicit when key is missing")
+    if checks["assistant_smart_no_key_used_llm"]:
+        raise RuntimeError("Expected smart no-key path not to call DeepSeek")
+    if not checks["assistant_smart_no_key_fallback_available"]:
+        raise RuntimeError("Expected smart no-key path to advertise fallback")
+    if "DEEPSEEK_API_KEY" not in checks["assistant_smart_no_key_answer"]:
+        raise RuntimeError("Expected smart no-key response to mention DEEPSEEK_API_KEY setup")
     if checks["assistant_summary_intent"] != "paper_summary" or checks["assistant_summary_evidence_count"] < 1:
         raise RuntimeError("Expected assistant summary route to include evidence")
+    if checks["assistant_summary_used_llm"]:
+        raise RuntimeError("Expected local summary fallback not to use DeepSeek")
     if checks["assistant_method_intent"] != "method_explanation" or checks["assistant_method_evidence_count"] < 1:
         raise RuntimeError("Expected assistant method route to include evidence")
     if checks["assistant_limits_intent"] != "contributions_limitations" or checks["assistant_limits_evidence_count"] < 1:
@@ -269,6 +329,12 @@ def main() -> None:
         or checks["intent_external_direct"] != "external_scholarly_search"
     ):
         raise RuntimeError("Expected direct intent router checks to pass")
+    if "top_relevant_paragraphs" not in checks["context_pack_keys"] or "context_budget" not in checks["context_pack_keys"]:
+        raise RuntimeError("Expected deep assistant context pack to include retrieval contexts and budget metadata")
+    if checks["context_pack_budget"]["total_context_chars"] <= 0:
+        raise RuntimeError("Expected context pack budget metadata")
+    if checks["assistant_cache_key_length"] != 64 or not checks["assistant_cache_key_secret_free"]:
+        raise RuntimeError("Expected assistant cache key to be a secret-free SHA-256 hash")
     if not checks["review_prompt_requires_chinese"]:
         raise RuntimeError("Expected review prompt to require Simplified Chinese feedback")
     if first_glossary_id:

@@ -15,6 +15,7 @@ from app.config import settings
 from app.db import get_connection
 from app.services.llm import (
     answer_question as llm_answer_question,
+    cache_key_for_deep_assistant_answer,
     cache_key_for_selected_text_translation,
     cache_key_for_text_explanation,
     cache_key_for_glossary_extraction,
@@ -25,6 +26,7 @@ from app.services.llm import (
     explain_selected_text_payload,
     extract_glossary_entries,
     review_translation as llm_review_translation,
+    synthesize_deep_assistant_answer,
     translate_paragraph_batch,
     translate_selected_text_plain,
 )
@@ -59,6 +61,13 @@ class LlmUnavailableError(RuntimeError):
 
 
 AssistantIntent = str
+AssistantMode = str
+SMART_ASSISTANT_KEY_MISSING_MESSAGE = "智能论文助手需要配置 DEEPSEEK_API_KEY。当前只能提供基础检索结果。"
+SMART_ASSISTANT_KEY_MISSING_ROUTE_MESSAGE = "智能回答需要配置 DEEPSEEK_API_KEY。当前只能提供基础检索结果。"
+SMART_ASSISTANT_EXTERNAL_DISABLED_MESSAGE = (
+    "外部学术检索当前未启用；如需检索相似论文、最新论文或开放获取链接，请配置 "
+    "RELATED_PAPERS_ENABLE_NETWORK=true 或 SCHOLARLY_SEARCH_ENABLE_NETWORK=true，并按需配置 UNPAYWALL_EMAIL。"
+)
 
 
 ASSISTANT_INTENTS = {
@@ -96,6 +105,10 @@ def _llm_step_meta(
         "status": status,
         "error": error,
     }
+
+
+def _assistant_cache_meta(cache_key: str, started_at: float, step: str = "deep_assistant_synthesis", status: str = "ok", error: str | None = None, cache_hit_expected: bool | None = None) -> dict[str, Any]:
+    return _llm_step_meta(step, cache_key, started_at, status=status, error=error, cache_hit_expected=cache_hit_expected)
 
 
 def _coerce_llm_failure(exc: Exception) -> LlmUnavailableError:
@@ -1231,6 +1244,501 @@ def _selected_context(selected_text: str) -> list[dict[str, Any]]:
     ]
 
 
+def _normalize_assistant_mode(mode: str | None) -> AssistantMode:
+    candidate = str(mode or "smart").strip().lower()
+    return "local" if candidate == "local" else "smart"
+
+
+def _clean_snippet(value: Any, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(0, limit - 15)].rstrip()} [truncated]"
+
+
+def _paper_metadata_for_assistant(paper: dict[str, Any]) -> dict[str, Any]:
+    paragraphs = paper.get("paragraphs", [])
+    abstract = ""
+    if isinstance(paragraphs, list):
+        for paragraph in paragraphs[:20]:
+            if not isinstance(paragraph, dict):
+                continue
+            section = str(paragraph.get("section_title") or "").lower()
+            text = str(paragraph.get("original_text") or "").strip()
+            if "abstract" in section and text:
+                abstract = _clean_snippet(text, 1800)
+                break
+    return {
+        "paper_id": str(paper.get("id") or ""),
+        "title": str(paper.get("title") or paper.get("original_filename") or "").strip(),
+        "authors": str(paper.get("authors") or "").strip(),
+        "original_filename": str(paper.get("original_filename") or "").strip(),
+        "status": str(paper.get("status") or "").strip(),
+        "paragraph_count": len(paragraphs) if isinstance(paragraphs, list) else 0,
+        "abstract": abstract,
+    }
+
+
+def _assistant_context_payload(row: Any, reason: str = "", max_chars: int = 1400) -> dict[str, Any]:
+    payload = _paragraph_payload(row)
+    payload["original_text"] = _clean_snippet(payload["original_text"], max_chars)
+    payload["translated_text"] = _clean_snippet(payload["translated_text"], max(300, max_chars // 2))
+    if reason:
+        payload["reason"] = reason
+    return payload
+
+
+def _all_paragraph_rows(paper_id: str) -> list[Any]:
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT id, section_title, page_number, paragraph_index, original_text, translated_text FROM paragraphs WHERE paper_id = ? ORDER BY paragraph_index ASC",
+            (paper_id,),
+        ).fetchall()
+
+
+def _fallback_contexts(paper_id: str, limit: int = 6, max_chars: int = 1400) -> list[dict[str, Any]]:
+    return [
+        _assistant_context_payload(row, reason="fallback_first_paragraphs", max_chars=max_chars)
+        for row in _all_paragraph_rows(paper_id)[: max(1, limit)]
+    ]
+
+
+def _question_contexts(paper_id: str, question: str, limit: int = 8, max_chars: int = 1400) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit or 8), 18))
+    query = build_match_query(question)
+    rows: list[Any] = []
+    with get_connection() as conn:
+        try:
+            rows = conn.execute(
+                """
+                SELECT
+                    p.id,
+                    p.section_title,
+                    p.page_number,
+                    p.paragraph_index,
+                    p.original_text,
+                    p.translated_text,
+                    bm25(paragraphs_fts) AS score
+                FROM paragraphs_fts
+                JOIN paragraphs p ON p.id = paragraphs_fts.paragraph_id
+                WHERE paragraphs_fts.paper_id = ? AND paragraphs_fts MATCH ?
+                ORDER BY score
+                LIMIT ?
+                """,
+                (paper_id, query, safe_limit),
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - FTS can reject edge-case queries; fallback stays conservative.
+            rows = []
+    contexts = [
+        _assistant_context_payload(row, reason="fts_relevant_to_question", max_chars=max_chars)
+        for row in rows
+    ]
+    if len(contexts) >= safe_limit:
+        return contexts
+    seen_ids = {context["id"] for context in contexts}
+    for fallback in _fallback_contexts(paper_id, limit=safe_limit, max_chars=max_chars):
+        if fallback["id"] in seen_ids:
+            continue
+        contexts.append(fallback)
+        seen_ids.add(fallback["id"])
+        if len(contexts) >= safe_limit:
+            break
+    return contexts
+
+
+def _nearby_question_contexts(paper_id: str, question_contexts: list[dict[str, Any]], limit: int = 4, max_chars: int = 1200) -> list[dict[str, Any]]:
+    if not question_contexts:
+        return []
+    target_ids = [str(context.get("id") or "") for context in question_contexts[:3]]
+    if not target_ids:
+        return []
+    rows = _all_paragraph_rows(paper_id)
+    index_by_id = {row["id"]: index for index, row in enumerate(rows)}
+    seen = set(target_ids)
+    contexts: list[dict[str, Any]] = []
+    for paragraph_id in target_ids:
+        row_index = index_by_id.get(paragraph_id)
+        if row_index is None:
+            continue
+        for neighbor_index in (row_index - 1, row_index + 1):
+            if neighbor_index < 0 or neighbor_index >= len(rows):
+                continue
+            neighbor = rows[neighbor_index]
+            if neighbor["id"] in seen:
+                continue
+            contexts.append(_assistant_context_payload(neighbor, reason="nearby_retrieved_paragraph", max_chars=max_chars))
+            seen.add(neighbor["id"])
+            if len(contexts) >= limit:
+                return contexts
+    return contexts
+
+
+def _keyword_contexts(
+    paper_id: str,
+    patterns: tuple[str, ...],
+    limit: int = 6,
+    max_chars: int = 1400,
+    reason: str = "section_or_keyword_match",
+) -> list[dict[str, Any]]:
+    contexts: list[dict[str, Any]] = []
+    lowered_patterns = tuple(pattern.lower() for pattern in patterns)
+    for row in _all_paragraph_rows(paper_id):
+        title = str(row["section_title"] or "").lower()
+        text = str(row["original_text"] or "").lower()
+        if any(pattern in title or pattern in text[:900] for pattern in lowered_patterns):
+            contexts.append(_assistant_context_payload(row, reason=reason, max_chars=max_chars))
+            if len(contexts) >= limit:
+                break
+    return contexts
+
+
+def _compact_links(links: list[dict[str, Any]], limit: int = 8) -> list[dict[str, str]]:
+    compact: list[dict[str, str]] = []
+    for link in links[:limit]:
+        if not isinstance(link, dict):
+            continue
+        url = str(link.get("url") or "").strip()
+        if not url:
+            continue
+        compact.append(
+            {
+                "label": str(link.get("label") or "").strip(),
+                "url": url,
+                "type": str(link.get("type") or "").strip(),
+                "source": str(link.get("source") or "").strip(),
+            }
+        )
+    return compact
+
+
+def _compact_reference(item: dict[str, Any]) -> dict[str, Any]:
+    links = _compact_links(item.get("links", []) if isinstance(item.get("links", []), list) else [])
+    return {
+        "raw": _clean_snippet(item.get("raw"), 650),
+        "title": _clean_snippet(item.get("title"), 260),
+        "authors": [str(author) for author in item.get("authors", [])[:8]] if isinstance(item.get("authors"), list) else [],
+        "year": item.get("year") if isinstance(item.get("year"), int) else None,
+        "venue": _clean_snippet(item.get("venue"), 180),
+        "doi": str(item.get("doi") or "").strip(),
+        "arxiv_id": str(item.get("arxiv_id") or "").strip(),
+        "url": str(item.get("url") or "").strip(),
+        "open_access_url": str(item.get("open_access_url") or "").strip(),
+        "links": links,
+        "source": str(item.get("source") or "").strip(),
+        "message": str(item.get("message") or "").strip(),
+    }
+
+
+def _compact_scholarly_result(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(item.get("id") or "").strip(),
+        "title": _clean_snippet(item.get("title"), 260),
+        "authors": [str(author) for author in item.get("authors", [])[:8]] if isinstance(item.get("authors"), list) else [],
+        "year": item.get("year") if isinstance(item.get("year"), int) else None,
+        "venue": _clean_snippet(item.get("venue"), 180),
+        "url": str(item.get("url") or "").strip(),
+        "abstract": _clean_snippet(item.get("abstract"), 900),
+        "reason": _clean_snippet(item.get("reason"), 400),
+        "source": str(item.get("source") or "").strip(),
+        "citation_count": item.get("citation_count") if isinstance(item.get("citation_count"), int) else None,
+        "doi": str(item.get("doi") or "").strip(),
+        "open_access_pdf": str(item.get("open_access_pdf") or "").strip(),
+    }
+
+
+def _legal_link_data_from_sources(
+    references: list[dict[str, Any]],
+    related_papers: list[dict[str, Any]],
+    external_results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    for reference in references:
+        title = reference.get("title") or reference.get("raw") or "reference"
+        for link in reference.get("links", []) if isinstance(reference.get("links"), list) else []:
+            if not isinstance(link, dict) or not link.get("url"):
+                continue
+            link_type = str(link.get("type") or "")
+            links.append(
+                {
+                    "item_title": _clean_snippet(title, 240),
+                    "url": str(link.get("url") or "").strip(),
+                    "label": str(link.get("label") or "").strip(),
+                    "type": link_type,
+                    "is_legal_pdf": link_type == "pdf",
+                    "is_access_page": link_type != "pdf",
+                    "source": str(link.get("source") or reference.get("source") or "").strip(),
+                    "note": "" if link_type == "pdf" else "这是合法访问入口，不一定是 PDF 下载。",
+                }
+            )
+        if reference.get("doi"):
+            doi_url = f"https://doi.org/{reference['doi']}"
+            if not any(item.get("url") == doi_url for item in links):
+                links.append(
+                    {
+                        "item_title": _clean_snippet(title, 240),
+                        "url": doi_url,
+                        "label": "DOI",
+                        "type": "doi",
+                        "is_legal_pdf": False,
+                        "is_access_page": True,
+                        "source": "parsed",
+                        "note": "这是合法访问入口，不一定是 PDF 下载。",
+                    }
+                )
+    for paper in [*related_papers, *external_results]:
+        title = paper.get("title") or "external result"
+        if paper.get("open_access_pdf"):
+            links.append(
+                {
+                    "item_title": _clean_snippet(title, 240),
+                    "url": str(paper.get("open_access_pdf") or "").strip(),
+                    "label": "Open Access PDF",
+                    "type": "pdf",
+                    "is_legal_pdf": True,
+                    "is_access_page": False,
+                    "source": str(paper.get("source") or "").strip(),
+                    "note": "",
+                }
+            )
+        if paper.get("url"):
+            links.append(
+                {
+                    "item_title": _clean_snippet(title, 240),
+                    "url": str(paper.get("url") or "").strip(),
+                    "label": "论文记录",
+                    "type": "record",
+                    "is_legal_pdf": False,
+                    "is_access_page": True,
+                    "source": str(paper.get("source") or "").strip(),
+                    "note": "这是合法访问入口，不一定是 PDF 下载。",
+                }
+            )
+    deduped: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for link in links:
+        url = str(link.get("url") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        deduped.append(link)
+    return deduped[:40]
+
+
+def _dedupe_contexts(contexts: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for context in contexts:
+        context_id = str(context.get("id") or "")
+        if not context_id or context_id in seen:
+            continue
+        seen.add(context_id)
+        deduped.append(context)
+        if limit is not None and len(deduped) >= limit:
+            break
+    return deduped
+
+
+def _paper_evidence_from_context_pack(context_pack: dict[str, Any], limit: int = 18) -> list[dict[str, Any]]:
+    contexts: list[dict[str, Any]] = []
+    for key in (
+        "selected_text_context",
+        "abstract_intro_conclusion",
+        "top_relevant_paragraphs",
+        "method_context",
+        "experiment_context",
+        "contribution_context",
+        "limitation_context",
+        "nearby_paragraphs",
+    ):
+        value = context_pack.get(key)
+        if isinstance(value, list):
+            contexts.extend(item for item in value if isinstance(item, dict))
+    return _dedupe_contexts(contexts, limit=limit)
+
+
+def _context_char_count(value: Any) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(_context_char_count(item) for item in value.values())
+    if isinstance(value, list):
+        return sum(_context_char_count(item) for item in value)
+    return 0
+
+
+def _budget_context_list(items: list[dict[str, Any]], max_items: int, max_chars_per_context: int, remaining_budget: int) -> tuple[list[dict[str, Any]], int, int]:
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    budget = max(0, remaining_budget)
+    for item in items[:max_items]:
+        copied = dict(item)
+        if "original_text" in copied:
+            copied["original_text"] = _clean_snippet(copied["original_text"], max_chars_per_context)
+        if "translated_text" in copied:
+            copied["translated_text"] = _clean_snippet(copied["translated_text"], max(300, max_chars_per_context // 2))
+        item_chars = _context_char_count(copied)
+        if kept and item_chars > budget:
+            dropped += 1
+            continue
+        kept.append(copied)
+        budget -= min(item_chars, budget)
+        if budget <= 0:
+            dropped += 1
+            break
+    if len(items) > max_items:
+        dropped += len(items) - max_items
+    return kept, budget, dropped
+
+
+def build_assistant_context_pack(
+    paper_id: str,
+    question: str,
+    intent: AssistantIntent,
+    selected_text: str = "",
+    limit: int = 8,
+    *,
+    paper_metadata: dict[str, Any] | None = None,
+    locked_glossary: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    related_papers: list[dict[str, Any]] | None = None,
+    external_results: list[dict[str, Any]] | None = None,
+    legal_links: list[dict[str, Any]] | None = None,
+    source_messages: list[str] | None = None,
+) -> dict[str, Any]:
+    safe_limit = max(1, min(int(limit or 8), 12))
+    max_chars_per_context = 1600 if intent in {"paper_summary", "method_explanation", "contributions_limitations"} else 1200
+    total_budget = 28000
+    selected = _clean_snippet(selected_text, 4000)
+    selected_context = _selected_context(selected)
+    if selected_context:
+        selected_context[0]["reason"] = "user_selected_pdf_text"
+
+    top_relevant = _question_contexts(paper_id, question, limit=max(safe_limit, 8), max_chars=max_chars_per_context)
+    nearby = _nearby_question_contexts(paper_id, top_relevant, limit=4, max_chars=1000)
+    abstract_intro_conclusion = _keyword_contexts(
+        paper_id,
+        ("abstract", "introduction", "conclusion", "discussion"),
+        limit=8,
+        max_chars=max_chars_per_context,
+        reason="abstract_intro_conclusion",
+    )
+    method_context: list[dict[str, Any]] = []
+    experiment_context: list[dict[str, Any]] = []
+    contribution_context: list[dict[str, Any]] = []
+    limitation_context: list[dict[str, Any]] = []
+
+    if intent in {"paper_summary", "method_explanation", "ordinary_grounded_qa"}:
+        method_context = _keyword_contexts(
+            paper_id,
+            ("method", "methods", "methodology", "approach", "model", "framework", "pipeline", "algorithm", "formulation", "equation", "objective"),
+            limit=8 if intent == "method_explanation" else 5,
+            max_chars=max_chars_per_context,
+            reason="method_or_algorithm_context",
+        )
+    if intent in {"paper_summary", "contributions_limitations", "ordinary_grounded_qa"}:
+        experiment_context = _keyword_contexts(
+            paper_id,
+            ("experiment", "experimental", "result", "evaluation", "dataset", "benchmark", "ablation", "table", "figure"),
+            limit=6,
+            max_chars=max_chars_per_context,
+            reason="experiment_or_result_context",
+        )
+    if intent in {"paper_summary", "contributions_limitations", "related_papers", "external_scholarly_search"}:
+        contribution_context = _keyword_contexts(
+            paper_id,
+            ("contribution", "we propose", "we present", "we introduce", "we show", "our contributions", "novel"),
+            limit=6,
+            max_chars=max_chars_per_context,
+            reason="contribution_context",
+        )
+    if intent in {"paper_summary", "contributions_limitations", "ordinary_grounded_qa"}:
+        limitation_context = _keyword_contexts(
+            paper_id,
+            ("limitation", "limitations", "future work", "discussion", "weakness", "threat"),
+            limit=5,
+            max_chars=max_chars_per_context,
+            reason="limitation_or_future_work_context",
+        )
+
+    reference_context = []
+    if intent == "references_lookup":
+        reference_context = _keyword_contexts(
+            paper_id,
+            ("references", "bibliography", "works cited", "literature cited"),
+            limit=6,
+            max_chars=max_chars_per_context,
+            reason="references_section_context",
+        )
+
+    remaining_budget = total_budget
+    dropped_total = 0
+    lists_to_budget = {
+        "selected_text_context": selected_context,
+        "abstract_intro_conclusion": abstract_intro_conclusion,
+        "top_relevant_paragraphs": top_relevant,
+        "nearby_paragraphs": nearby,
+        "method_context": method_context,
+        "experiment_context": experiment_context,
+        "contribution_context": contribution_context,
+        "limitation_context": limitation_context,
+        "reference_section_context": reference_context,
+    }
+    budgeted: dict[str, list[dict[str, Any]]] = {}
+    max_items_by_key = {
+        "selected_text_context": 1,
+        "abstract_intro_conclusion": 8,
+        "top_relevant_paragraphs": 10 if intent == "ordinary_grounded_qa" else 8,
+        "nearby_paragraphs": 4,
+        "method_context": 8,
+        "experiment_context": 6,
+        "contribution_context": 6,
+        "limitation_context": 5,
+        "reference_section_context": 6,
+    }
+    for key, items in lists_to_budget.items():
+        kept, remaining_budget, dropped = _budget_context_list(
+            _dedupe_contexts(items),
+            max_items=max_items_by_key.get(key, 6),
+            max_chars_per_context=max_chars_per_context,
+            remaining_budget=remaining_budget,
+        )
+        budgeted[key] = kept
+        dropped_total += dropped
+
+    compact_references = [_compact_reference(item) for item in (references or [])[:20]]
+    compact_related = [_compact_scholarly_result(item) for item in (related_papers or [])[:12]]
+    compact_external = [_compact_scholarly_result(item) for item in (external_results or [])[:12]]
+    compact_glossary = [
+        {
+            "term": str(item.get("term") or "").strip(),
+            "translation": str(item.get("translation") or "").strip(),
+            "explanation": _clean_snippet(item.get("explanation"), 240),
+        }
+        for item in (locked_glossary or [])[:40]
+        if str(item.get("term") or "").strip()
+    ]
+    pack = {
+        "paper_metadata": paper_metadata or {},
+        "selected_text": selected,
+        **budgeted,
+        "references": compact_references,
+        "legal_links": (legal_links or [])[:40],
+        "related_papers": compact_related,
+        "external_results": compact_external,
+        "locked_glossary": compact_glossary,
+        "source_messages": source_messages or [],
+        "context_budget": {
+            "max_paper_contexts": 18,
+            "max_chars_per_context": max_chars_per_context,
+            "total_context_chars": total_budget,
+            "dropped_context_count": dropped_total,
+            "budget_exhausted": remaining_budget <= 0,
+            "limitation_note": "部分上下文因预算限制被省略。" if dropped_total else "",
+        },
+    }
+    return pack
+
+
 def _local_context_answer(intent: AssistantIntent, contexts: list[dict[str, Any]], paper: dict[str, Any]) -> dict[str, Any]:
     title = paper.get("title") or paper.get("original_filename") or "当前论文"
     if intent == "paper_summary":
@@ -1357,43 +1865,113 @@ def _legal_link_counts(items: list[dict[str, Any]]) -> tuple[int, int]:
     return pdf_count, link_count
 
 
-def paper_assistant(paper_id: str, question: str, selected_text: str = "", intent: str = "auto", limit: int = 8) -> dict[str, Any]:
-    ensure_paper_exists(paper_id)
-    routed_intent = route_assistant_intent(question, intent)
+def _assistant_external_needed(intent: AssistantIntent) -> bool:
+    return intent in {"references_lookup", "related_papers", "external_scholarly_search"}
+
+
+def _base_assistant_response(
+    *,
+    intent: AssistantIntent,
+    answer: str,
+    confidence: str,
+    evidence: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    related_papers: list[dict[str, Any]] | None = None,
+    external_results: list[dict[str, Any]] | None = None,
+    message: str = "",
+    llm_step: dict[str, Any] | None = None,
+    source: str = "local",
+    duration_seconds: float | None = None,
+    cached: bool = False,
+    mode: AssistantMode = "smart",
+    used_llm: bool = False,
+    fallback_available: bool = False,
+    paper_evidence: list[dict[str, Any]] | None = None,
+    external_evidence: list[dict[str, Any]] | None = None,
+    limitations: str = "",
+    suggested_next_questions: list[str] | None = None,
+    legal_links: list[dict[str, Any]] | None = None,
+    context_pack: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "intent": intent,
+        "mode": mode,
+        "answer": answer,
+        "confidence": confidence if confidence in {"high", "medium", "low"} else "low",
+        "evidence": evidence or [],
+        "paper_evidence": paper_evidence or [],
+        "external_evidence": external_evidence or [],
+        "references": references or [],
+        "related_papers": related_papers or [],
+        "external_results": external_results or [],
+        "legal_links": legal_links or [],
+        "limitations": limitations,
+        "suggested_next_questions": suggested_next_questions or [],
+        "message": message,
+        "used_llm": used_llm,
+        "llm_step": llm_step,
+        "source": source,
+        "duration_seconds": duration_seconds,
+        "cached": cached,
+        "fallback_available": fallback_available,
+        "context_pack": context_pack,
+    }
+
+
+def _local_assistant_response(
+    paper_id: str,
+    question: str,
+    intent: AssistantIntent,
+    selected_text: str,
+    limit: int,
+    *,
+    smart_missing_key: bool = False,
+) -> dict[str, Any]:
     safe_limit = max(1, min(int(limit or 8), 12))
     evidence: list[dict[str, Any]] = []
     references: list[dict[str, Any]] = []
     related_papers: list[dict[str, Any]] = []
     external_results: list[dict[str, Any]] = []
-    message = ""
+    legal_links: list[dict[str, Any]] = []
+    message = SMART_ASSISTANT_KEY_MISSING_MESSAGE if smart_missing_key else ""
     source_result: dict[str, Any] | None = None
-    if routed_intent == "references_lookup":
+    paper = get_paper_detail(paper_id)
+    answer = ""
+    confidence = "low"
+    source = "local"
+    duration_seconds: float | None = None
+    cached = False
+
+    if intent == "references_lookup":
         source_result = get_paper_references(paper_id, limit=max(safe_limit, 8))
         references = source_result["references"]
-        message = source_result["message"]
+        legal_links = _legal_link_data_from_sources(references, [], [])
+        source_message = source_result["message"]
+        message = f"{message} {source_message}".strip()
         pdf_count, link_count = _legal_link_counts(references)
         answer = (
-            f"已找到 {len(references)} 条可核查参考文献；其中 {pdf_count} 条带有可验证合法 PDF 链接，{link_count} 条带有 DOI/论文主页等合法访问入口。"
+            f"已找到 {len(references)} 条可核查参考文献；其中 {pdf_count} 条带有可验证合法 PDF 链接，{link_count} 条带有 DOI/论文主页等合法访问入口。DOI 页面只是合法访问入口，不一定是 PDF 下载。"
             if references
             else "未能从当前解析文本中可靠识别参考文献；我不会编造参考文献或下载链接。"
         )
         confidence = "medium" if references else "low"
-    elif routed_intent == "related_papers":
+    elif intent == "related_papers":
         source_result = search_related_papers(paper_id, query=question, limit=safe_limit)
         related_papers = source_result["papers"]
-        message = source_result["message"]
+        legal_links = _legal_link_data_from_sources([], related_papers, [])
+        message = f"{message} {source_result['message']}".strip()
         answer = (
             f"外部检索结果：找到 {len(related_papers)} 条相似论文，来源：{source_result['source']}。这些条目来自公开学术元数据源，未找到的字段不会补造。"
             if related_papers
             else source_result["message"]
         )
         confidence = "medium" if related_papers else "low"
-    elif routed_intent == "external_scholarly_search":
-        paper = get_paper_detail(paper_id)
+    elif intent == "external_scholarly_search":
         search_topic = _paper_search_topic(paper, question)
         source_result = search_external_scholarly_sources(search_topic, limit=safe_limit)
         external_results = source_result["papers"]
-        message = source_result["message"]
+        legal_links = _legal_link_data_from_sources([], [], external_results)
+        message = f"{message} {source_result['message']}".strip()
         answer = (
             f"外部检索结果：以“{source_result.get('query') or search_topic}”检索到 {len(external_results)} 条公开学术元数据记录，来源：{source_result['source']}。"
             if external_results
@@ -1401,26 +1979,193 @@ def paper_assistant(paper_id: str, question: str, selected_text: str = "", inten
         )
         confidence = "medium" if external_results else "low"
     else:
-        qa = _answer_assistant_contextual(paper_id, question, routed_intent, selected_text=selected_text)
+        qa = _answer_assistant_contextual(paper_id, question, intent, selected_text=selected_text)
         evidence = qa.get("contexts", [])
         answer = _assistant_answer_with_sections(qa.get("answer", ""))
         confidence = qa.get("confidence", "low")
-        message = "回答仅依据当前论文已解析文本；上下文不足时不会补造信息。"
+        source_message = "回答仅依据当前论文已解析文本；上下文不足时不会补造信息。"
+        message = f"{message} {source_message}".strip()
         source_result = qa
-    return {
-        "intent": routed_intent,
-        "answer": answer,
-        "confidence": confidence,
-        "evidence": evidence,
-        "references": references,
-        "related_papers": related_papers,
-        "external_results": external_results,
-        "message": message,
-        "llm_step": source_result.get("llm_step") if isinstance(source_result, dict) else None,
-        "source": (source_result.get("source") or "local") if isinstance(source_result, dict) else "local",
-        "duration_seconds": source_result.get("duration_seconds") if isinstance(source_result, dict) else None,
-        "cached": source_result.get("cached") if isinstance(source_result, dict) else False,
-    }
+    if isinstance(source_result, dict):
+        source = str(source_result.get("source") or "local")
+        duration_seconds = source_result.get("duration_seconds")
+        cached = bool(source_result.get("cached"))
+    return _base_assistant_response(
+        intent=intent,
+        mode="local",
+        answer=answer,
+        confidence=confidence,
+        evidence=evidence,
+        paper_evidence=evidence,
+        external_evidence=[],
+        references=references,
+        related_papers=related_papers,
+        external_results=external_results,
+        legal_links=legal_links,
+        limitations="基础检索不会进行 DeepSeek 综合推理；请以证据卡片为准。",
+        suggested_next_questions=[],
+        message=message,
+        llm_step=source_result.get("llm_step") if isinstance(source_result, dict) else None,
+        source=source,
+        duration_seconds=duration_seconds,
+        cached=cached,
+        used_llm=False,
+        fallback_available=False,
+    )
+
+
+def paper_assistant(paper_id: str, question: str, selected_text: str = "", intent: str = "auto", limit: int = 8, mode: str = "smart") -> dict[str, Any]:
+    ensure_paper_exists(paper_id)
+    routed_intent = route_assistant_intent(question, intent)
+    safe_limit = max(1, min(int(limit or 8), 12))
+    assistant_mode = _normalize_assistant_mode(mode)
+    if assistant_mode == "local":
+        return _local_assistant_response(paper_id, question, routed_intent, selected_text, safe_limit)
+
+    if not llm_client.is_configured():
+        return _base_assistant_response(
+            intent=routed_intent,
+            mode="smart",
+            answer=SMART_ASSISTANT_KEY_MISSING_ROUTE_MESSAGE,
+            confidence="low",
+            message=SMART_ASSISTANT_KEY_MISSING_MESSAGE,
+            used_llm=False,
+            fallback_available=True,
+            source="local",
+            limitations="DeepSeek 未配置，智能综合回答不可用；可改用基础检索。",
+        )
+
+    started_at = time.perf_counter()
+    paper = get_paper_detail(paper_id)
+    paper_metadata = _paper_metadata_for_assistant(paper)
+    with get_connection() as conn:
+        locked_glossary = _locked_glossary_terms(conn, paper_id)
+
+    references: list[dict[str, Any]] = []
+    related_papers: list[dict[str, Any]] = []
+    external_results: list[dict[str, Any]] = []
+    legal_links: list[dict[str, Any]] = []
+    external_messages: list[str] = []
+    source = "deepseek"
+    external_cached = False
+
+    if routed_intent == "references_lookup":
+        reference_result = get_paper_references(paper_id, limit=max(safe_limit, 20))
+        references = reference_result.get("references", [])
+        external_messages.append(str(reference_result.get("message") or ""))
+        external_cached = external_cached or bool(reference_result.get("cached"))
+    elif routed_intent == "related_papers":
+        related_result = search_related_papers(paper_id, query=question, limit=safe_limit)
+        related_papers = related_result.get("papers", [])
+        external_messages.append(str(related_result.get("message") or ""))
+        source = f"deepseek+{related_result.get('source') or 'external'}"
+        external_cached = external_cached or bool(related_result.get("cached"))
+    elif routed_intent == "external_scholarly_search":
+        search_topic = _paper_search_topic(paper, question)
+        external_result = search_external_scholarly_sources(search_topic, limit=safe_limit)
+        external_results = external_result.get("papers", [])
+        external_messages.append(str(external_result.get("message") or ""))
+        source = f"deepseek+{external_result.get('source') or 'external'}"
+        external_cached = external_cached or bool(external_result.get("cached"))
+
+    if _assistant_external_needed(routed_intent) and not (settings.related_papers_enable_network or settings.scholarly_search_enable_network):
+        external_messages.append(SMART_ASSISTANT_EXTERNAL_DISABLED_MESSAGE)
+    legal_links = _legal_link_data_from_sources(references, related_papers, external_results)
+    context_pack = build_assistant_context_pack(
+        paper_id,
+        question,
+        routed_intent,
+        selected_text=selected_text,
+        limit=safe_limit,
+        paper_metadata=paper_metadata,
+        locked_glossary=locked_glossary,
+        references=references,
+        related_papers=related_papers,
+        external_results=external_results,
+        legal_links=legal_links,
+        source_messages=[message for message in external_messages if message],
+    )
+    paper_evidence = _paper_evidence_from_context_pack(context_pack)
+    compact_references = [_compact_reference(item) for item in references[:20]]
+    compact_related = [_compact_scholarly_result(item) for item in related_papers[:12]]
+    compact_external = [_compact_scholarly_result(item) for item in external_results[:12]]
+    cache_key = cache_key_for_deep_assistant_answer(
+        paper_id=paper_id,
+        user_question=question,
+        detected_intent=routed_intent,
+        mode="smart",
+        selected_text=selected_text,
+        paper_metadata=paper_metadata,
+        context_pack=context_pack,
+        locked_glossary_terms=locked_glossary,
+        references=compact_references,
+        related_papers=compact_related,
+        external_results=compact_external,
+        legal_link_data=legal_links,
+    )
+    cache_hit_expected = _llm_cache_has(cache_key)
+    try:
+        synthesis = synthesize_deep_assistant_answer(
+            paper_id=paper_id,
+            user_question=question,
+            detected_intent=routed_intent,
+            selected_text=selected_text,
+            paper_metadata=paper_metadata,
+            context_pack=context_pack,
+            locked_glossary_terms=locked_glossary,
+            references=compact_references,
+            related_papers=compact_related,
+            external_results=compact_external,
+            legal_link_data=legal_links,
+            mode="smart",
+        )
+        llm_step = _assistant_cache_meta(cache_key, started_at, cache_hit_expected=cache_hit_expected)
+    except Exception as exc:  # noqa: BLE001
+        fallback = _local_assistant_response(paper_id, question, routed_intent, selected_text, safe_limit)
+        fallback["mode"] = "smart"
+        fallback["message"] = f"DeepSeek 智能回答暂时失败，已保留基础检索结果：{type(exc).__name__}。"
+        fallback["fallback_available"] = True
+        fallback["llm_step"] = _assistant_cache_meta(cache_key, started_at, status="error", error=type(exc).__name__, cache_hit_expected=cache_hit_expected)
+        return fallback
+
+    synthesized_paper_evidence = synthesis.get("paper_evidence", [])
+    synthesized_external_evidence = synthesis.get("external_evidence", [])
+    message = "智能回答会调用 DeepSeek API，并可能产生费用。当前策略以回答质量优先。"
+    if external_messages:
+        message = f"{message} {' '.join(message for message in external_messages if message)}"
+    budget_note = context_pack.get("context_budget", {}).get("limitation_note") if isinstance(context_pack.get("context_budget"), dict) else ""
+    if budget_note:
+        message = f"{message} {budget_note}"
+    return _base_assistant_response(
+        intent=routed_intent,
+        mode="smart",
+        answer=str(synthesis.get("answer") or "").strip(),
+        confidence=str(synthesis.get("confidence") or "low"),
+        evidence=paper_evidence,
+        paper_evidence=synthesized_paper_evidence or paper_evidence,
+        external_evidence=synthesized_external_evidence,
+        references=compact_references,
+        related_papers=compact_related,
+        external_results=compact_external,
+        legal_links=legal_links,
+        limitations=str(synthesis.get("limitations") or "").strip(),
+        suggested_next_questions=synthesis.get("suggested_next_questions", []) if isinstance(synthesis.get("suggested_next_questions"), list) else [],
+        message=message,
+        used_llm=True,
+        llm_step=llm_step,
+        source=source,
+        duration_seconds=round(time.perf_counter() - started_at, 3),
+        cached=cache_hit_expected or external_cached,
+        fallback_available=True,
+        context_pack={
+            "context_budget": context_pack.get("context_budget", {}),
+            "paper_context_count": len(paper_evidence),
+            "reference_count": len(compact_references),
+            "related_paper_count": len(compact_related),
+            "external_result_count": len(compact_external),
+            "locked_glossary_count": len(context_pack.get("locked_glossary", [])),
+        },
+    )
 
 
 def search_related_papers(paper_id: str, query: str | None = None, limit: int = 8, enable_network: bool | None = None) -> dict[str, Any]:

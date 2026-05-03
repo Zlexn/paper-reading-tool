@@ -233,19 +233,68 @@ export type PaperAssistantIntent =
   | "related_papers"
   | "external_scholarly_search";
 
+export type PaperAssistantMode = "smart" | "local";
+
+export type AssistantEvidenceItem = {
+  source?: string;
+  id?: string;
+  title?: string;
+  section_title?: string;
+  page_number?: number | string;
+  quote?: string;
+  original_text?: string;
+  translated_text?: string;
+  reason?: string;
+  url?: string;
+};
+
+export type AssistantLegalLink = {
+  item_title: string;
+  url: string;
+  label: string;
+  type: string;
+  is_legal_pdf: boolean;
+  is_access_page: boolean;
+  source: string;
+  note: string;
+};
+
 export type PaperAssistantResponse = {
   intent: PaperAssistantIntent;
+  mode: PaperAssistantMode;
   answer: string;
   confidence: "high" | "medium" | "low";
   evidence: QaResponse["contexts"];
+  paper_evidence: AssistantEvidenceItem[];
+  external_evidence: AssistantEvidenceItem[];
   references: PaperReference[];
   related_papers: RelatedPaperSearchResult[];
   external_results: RelatedPaperSearchResult[];
+  legal_links: AssistantLegalLink[];
+  limitations: string;
+  suggested_next_questions: string[];
   message: string;
+  used_llm: boolean;
   llm_step: LlmStepMeta | null;
   source: string;
   duration_seconds: number | null;
   cached?: boolean;
+  fallback_available?: boolean;
+  context_pack?: {
+    context_budget?: {
+      max_paper_contexts?: number;
+      max_chars_per_context?: number;
+      total_context_chars?: number;
+      dropped_context_count?: number;
+      budget_exhausted?: boolean;
+      limitation_note?: string;
+    };
+    paper_context_count?: number;
+    reference_count?: number;
+    related_paper_count?: number;
+    external_result_count?: number;
+    locked_glossary_count?: number;
+  } | null;
 };
 
 export type TranslationReview = {

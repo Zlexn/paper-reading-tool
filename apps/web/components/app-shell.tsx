@@ -10,7 +10,9 @@ import {
   Capabilities,
   GlobalGlossaryTerm,
   GlossaryTerm,
+  AssistantEvidenceItem,
   PaperAssistantIntent,
+  PaperAssistantMode,
   PaperAssistantResponse,
   PaperDetail,
   PaperSummary,
@@ -99,6 +101,10 @@ function assistantScopeLabel(intent: PaperAssistantIntent): string {
   if (intent === 'related_papers') return '相似论文检索';
   if (intent === 'external_scholarly_search') return '外部学术搜索';
   return '论文内证据问答';
+}
+
+function assistantModeLabel(mode?: PaperAssistantMode): string {
+  return mode === 'local' ? '基础检索' : '智能回答';
 }
 
 function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
@@ -600,7 +606,11 @@ export function AppShell() {
     });
   }
 
-  async function submitAssistantQuestion(questionText: string, intent: PaperAssistantIntent | 'auto' = 'auto') {
+  async function submitAssistantQuestion(
+    questionText: string,
+    intent: PaperAssistantIntent | 'auto' = 'auto',
+    mode: PaperAssistantMode = 'smart'
+  ) {
     if (!paperDetail) {
       return;
     }
@@ -613,6 +623,7 @@ export function AppShell() {
         question: trimmedQuestion,
         selected_text: qaPreferSelection && selectedText ? selectedText : '',
         intent,
+        mode,
         limit: 8,
       });
       setAssistantResult(result);
@@ -621,18 +632,22 @@ export function AppShell() {
         : result.duration_seconds
           ? `耗时 ${formatDuration(result.duration_seconds)}`
           : '本地检索回答';
-      setNotice(`论文助手已处理：${assistantIntentLabel(result.intent)}；${detail}。`);
+      setNotice(`${assistantModeLabel(result.mode)}已处理：${assistantIntentLabel(result.intent)}；${detail}。`);
     });
   }
 
   async function handleAskQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await submitAssistantQuestion(qaQuestion, 'auto');
+    await submitAssistantQuestion(qaQuestion, 'auto', 'smart');
   }
 
   async function handleQuickAssistant(question: string, intent: PaperAssistantIntent) {
     setQaQuestion(question);
-    await submitAssistantQuestion(question, intent);
+    await submitAssistantQuestion(question, intent, 'smart');
+  }
+
+  async function handleLocalAssistant() {
+    await submitAssistantQuestion(qaQuestion, 'auto', 'local');
   }
 
   async function handleTranslateSelectedText() {
@@ -898,6 +913,31 @@ export function AppShell() {
     );
   }
 
+  function renderAssistantEvidenceCards(items: AssistantEvidenceItem[]) {
+    return (
+      <div className="citation-list">
+        {items.map((item, index) => (
+          <article key={`${item.id || item.title || item.url || item.quote || index}`} className="citation-card">
+            <strong>
+              {[item.section_title || item.title || item.id || item.source || '证据', item.page_number ? `p.${item.page_number}` : '']
+                .filter(Boolean)
+                .join(' · ')}
+            </strong>
+            {item.quote ? <p>{item.quote}</p> : null}
+            {!item.quote && item.original_text ? <p>{item.original_text}</p> : null}
+            {item.translated_text ? <p className="muted">{item.translated_text}</p> : null}
+            {item.reason ? <p className="muted">{item.reason}</p> : null}
+            {item.url ? (
+              <a href={item.url} target="_blank" rel="noreferrer" className="text-link" title={item.url}>
+                打开来源
+              </a>
+            ) : null}
+          </article>
+        ))}
+      </div>
+    );
+  }
+
   function renderLibraryRail() {
     return (
       <aside className={`library-rail app-region ${leftCollapsed ? 'is-collapsed' : ''}`}>
@@ -998,11 +1038,12 @@ export function AppShell() {
             <div className="rail-header">
               <div>
                 <h2>论文助手</h2>
-                <p>总结、方法、贡献、参考文献</p>
+                <p>智能回答优先，证据和检索分开显示</p>
               </div>
             </div>
 
             <form className="stack-form qa-form" onSubmit={handleAskQuestion}>
+              <p className="assistant-cost-note">智能回答会调用 DeepSeek API，回答质量优先，可能产生费用。</p>
               <div className="quick-action-row">
                 {QA_QUICK_ACTIONS.map((action) => (
                   <button
@@ -1032,21 +1073,108 @@ export function AppShell() {
                 <span>优先围绕当前选中文本回答</span>
               </label>
               <div className="inline-actions">
-                <button type="submit" disabled={loading || !paperDetail || !qaQuestion.trim()}>提问</button>
+                <button type="submit" disabled={loading || !paperDetail || !qaQuestion.trim()}>
+                  {loading ? '生成中...' : '智能回答'}
+                </button>
+                <button
+                  type="button"
+                  className="ghost small-button"
+                  disabled={loading || !paperDetail || !qaQuestion.trim()}
+                  onClick={() => void handleLocalAssistant()}
+                >
+                  基础检索
+                </button>
               </div>
             </form>
 
             {assistantResult ? (
               <div className="qa-answer">
-                <p className="assistant-mode-chip">{assistantScopeLabel(assistantResult.intent)}</p>
+                <div className="assistant-chip-row">
+                  <p className="assistant-mode-chip">{assistantModeLabel(assistantResult.mode)}</p>
+                  <p className="assistant-mode-chip">{assistantScopeLabel(assistantResult.intent)}</p>
+                  <p className="assistant-mode-chip">{assistantResult.used_llm ? 'DeepSeek' : '未调用 DeepSeek'}</p>
+                </div>
                 <p className="result-score">
                   {assistantIntentLabel(assistantResult.intent)} · 置信度：{assistantResult.confidence}
                   {assistantResult.llm_step ? ` · ${formatDuration(assistantResult.llm_step.duration_seconds)}` : ''}
                   {assistantResult.duration_seconds ? ` · ${formatDuration(assistantResult.duration_seconds)}` : ''}
                   {assistantResult.cached ? ' · 缓存' : ''}
                 </p>
-                <p>{assistantResult.answer}</p>
+                <div className="assistant-answer-text">{assistantResult.answer}</div>
                 {assistantResult.message ? <p className="empty-hint">{assistantResult.message}</p> : null}
+                {assistantResult.fallback_available && assistantResult.mode === 'smart' && !assistantResult.used_llm ? (
+                  <div className="inline-actions">
+                    <button
+                      type="button"
+                      className="ghost small-button"
+                      disabled={loading || !paperDetail}
+                      onClick={() => void handleLocalAssistant()}
+                    >
+                      使用基础检索回答
+                    </button>
+                  </div>
+                ) : null}
+
+                {assistantResult.paper_evidence.length > 0 ? (
+                  renderAssistantSection(
+                    '论文内证据',
+                    `${assistantResult.paper_evidence.length} 条`,
+                    renderAssistantEvidenceCards(assistantResult.paper_evidence)
+                  )
+                ) : null}
+
+                {assistantResult.external_evidence.length > 0 ? (
+                  renderAssistantSection(
+                    '外部检索结果',
+                    `${assistantResult.external_evidence.length} 条`,
+                    renderAssistantEvidenceCards(assistantResult.external_evidence)
+                  )
+                ) : null}
+
+                {assistantResult.legal_links.length > 0 ? (
+                  renderAssistantSection(
+                    '合法链接',
+                    `${assistantResult.legal_links.length} 条`,
+                    <div className="citation-list">
+                      {assistantResult.legal_links.map((link) => (
+                        <article key={link.url} className="citation-card related-paper-card">
+                          <strong>{link.item_title || link.label}</strong>
+                          <a href={link.url} target="_blank" rel="noreferrer" className="text-link" title={link.url}>
+                            {link.label || (link.is_legal_pdf ? '合法 PDF' : '合法访问入口')}
+                          </a>
+                          <p className="muted">
+                            {link.is_legal_pdf ? '合法 PDF' : '合法访问入口，不一定是 PDF 下载'} · 来源 {link.source || 'metadata'}
+                          </p>
+                          {link.note ? <p className="empty-hint">{link.note}</p> : null}
+                        </article>
+                      ))}
+                    </div>
+                  )
+                ) : null}
+
+                {assistantResult.limitations ? (
+                  renderAssistantSection('不确定之处', '模型限制', <p className="empty-hint">{assistantResult.limitations}</p>)
+                ) : null}
+
+                {assistantResult.suggested_next_questions.length > 0 ? (
+                  renderAssistantSection(
+                    '建议继续追问',
+                    `${assistantResult.suggested_next_questions.length} 个`,
+                    <div className="quick-action-row">
+                      {assistantResult.suggested_next_questions.map((nextQuestion) => (
+                        <button
+                          key={nextQuestion}
+                          type="button"
+                          className="ghost small-button"
+                          disabled={loading || !paperDetail}
+                          onClick={() => void submitAssistantQuestion(nextQuestion, 'auto', 'smart')}
+                        >
+                          {nextQuestion}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                ) : null}
 
                 {assistantResult.references.length > 0 ? (
                   renderAssistantSection(
@@ -1075,7 +1203,7 @@ export function AppShell() {
                             ))}
                             {reference.links.length === 0 && reference.open_access_url ? (
                               <a href={reference.open_access_url} target="_blank" rel="noreferrer" className="text-link" title={reference.open_access_url}>
-                                打开公开 PDF
+                                打开合法 PDF
                               </a>
                             ) : null}
                             {reference.links.length === 0 && reference.url ? (
@@ -1162,9 +1290,9 @@ export function AppShell() {
                   )
                 ) : null}
 
-                {assistantResult.evidence.length > 0 ? (
+                {assistantResult.evidence.length > 0 && assistantResult.mode === 'local' ? (
                   renderAssistantSection(
-                    '论文内证据',
+                    '基础检索段落',
                     `${assistantResult.evidence.length} 段`,
                     <div className="citation-list">
                       {assistantResult.evidence.map((context) => (
@@ -1175,6 +1303,20 @@ export function AppShell() {
                         </article>
                       ))}
                     </div>
+                  )
+                ) : null}
+
+                {assistantResult.context_pack ? (
+                  renderAssistantSection(
+                    '元数据',
+                    assistantResult.source || 'assistant',
+                    <p className="empty-hint">
+                      论文证据 {assistantResult.context_pack.paper_context_count ?? assistantResult.evidence.length} 段
+                      {' · '}参考文献 {assistantResult.context_pack.reference_count ?? assistantResult.references.length} 条
+                      {' · '}外部结果 {(assistantResult.context_pack.related_paper_count ?? assistantResult.related_papers.length) + (assistantResult.context_pack.external_result_count ?? assistantResult.external_results.length)} 条
+                      {assistantResult.context_pack.locked_glossary_count ? ` · 锁定术语 ${assistantResult.context_pack.locked_glossary_count} 个` : ''}
+                      {assistantResult.context_pack.context_budget?.dropped_context_count ? ` · 省略上下文 ${assistantResult.context_pack.context_budget.dropped_context_count} 段` : ''}
+                    </p>
                   )
                 ) : null}
 
