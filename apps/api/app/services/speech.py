@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import importlib.util
+import re
 import shutil
 
 from app.config import settings
@@ -56,7 +57,14 @@ class FasterWhisperAdapter(SpeechTranscriberAdapter):
         if not self.is_available():
             raise SpeechAdapterError("faster-whisper is not installed")
         model = self._load_model()
-        segments, _info = model.transcribe(str(audio_path), language="en", vad_filter=True)
+        segments, _info = model.transcribe(
+            str(audio_path),
+            language="en",
+            beam_size=1,
+            best_of=1,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )
         return " ".join(segment.text.strip() for segment in segments).strip()
 
 
@@ -101,6 +109,70 @@ class SpeechPracticeService:
             "azure_pronunciation_enabled": self.azure_adapter.is_enabled(),
         }
 
+    def _sample_words(self, words: list[str], limit: int = 8) -> str:
+        return ", ".join(words[:limit])
+
+    def _sample_substitutions(self, substitutions: list[dict[str, str]], limit: int = 6) -> str:
+        return ", ".join(f"{item['expected']} -> {item['heard']}" for item in substitutions[:limit])
+
+    def _likely_reason_for_substitution(self, expected: str, heard: str) -> str:
+        if expected[:1] == heard[:1]:
+            return "开头音接近，重点检查结尾辅音、元音长度或重音。"
+        if expected[-1:] == heard[-1:]:
+            return "结尾音接近，重点检查开头辅音和第一个元音。"
+        if abs(len(expected) - len(heard)) <= 2:
+            return "词长接近，可能是元音或重音位置不稳。"
+        return "识别差异较大，建议单独慢读这个词。"
+
+    def _phrase_windows(self, reference_text: str, target_words: list[str], limit: int = 3) -> list[str]:
+        if not target_words:
+            return []
+        tokens = re.findall(r"[A-Za-z0-9']+|[^\w\s]", reference_text)
+        lowered_targets = {word.lower() for word in target_words[:limit]}
+        windows: list[str] = []
+        for index, token in enumerate(tokens):
+            if token.lower() not in lowered_targets:
+                continue
+            start = max(0, index - 4)
+            end = min(len(tokens), index + 5)
+            phrase = " ".join(tokens[start:end])
+            phrase = re.sub(r"\s+([,.;:!?])", r"\1", phrase).strip()
+            if phrase and phrase not in windows:
+                windows.append(phrase)
+            if len(windows) >= limit:
+                break
+        return windows
+
+    def _feedback_for_alignment(self, reference_text: str, alignment) -> list[str]:
+        feedback: list[str] = []
+        if alignment.accuracy_score >= 95:
+            feedback.append("识别结果与原文非常接近；下一步重点放在语速稳定、停顿自然和句末收音。")
+        elif alignment.accuracy_score >= 80:
+            feedback.append("大部分内容识别正确；优先复习下方漏读、替换或多读的词。")
+        else:
+            feedback.append("漏读或误读比较明显；建议把选中文本拆成 1-2 个短语慢读，再合并成整句。")
+
+        if alignment.missing_words:
+            sample = self._sample_words(alignment.missing_words)
+            feedback.append(f"漏读/未识别词：{sample}。这些位置通常需要更清楚地发出弱读词或句尾词。")
+        if alignment.substitutions:
+            sample = self._sample_substitutions(alignment.substitutions)
+            first = alignment.substitutions[0]
+            feedback.append(
+                f"疑似误读：{sample}。{self._likely_reason_for_substitution(first['expected'], first['heard'])}"
+            )
+        if alignment.extra_words:
+            sample = self._sample_words(alignment.extra_words)
+            feedback.append(f"多读/插入词：{sample}。检查是否有重复、犹豫音，或朗读时加入了原文没有的词。")
+
+        focus_words = [*alignment.missing_words[:3], *(item["expected"] for item in alignment.substitutions[:3])]
+        phrase_windows = self._phrase_windows(reference_text, focus_words)
+        if phrase_windows:
+            feedback.append("建议先单独练这些短语：" + " / ".join(phrase_windows))
+
+        feedback.append("这是本地近似评分，依据转写相似度计算，不是专业音素级发音评分。")
+        return feedback
+
     def analyze(self, audio_path: Path, reference_text: str) -> SpeechPracticeReport:
         if not self.transcriber.is_available():
             raise SpeechAdapterError(
@@ -109,22 +181,6 @@ class SpeechPracticeService:
             )
         transcript = self.transcriber.transcribe(audio_path)
         alignment = align_tokens(reference_text, transcript)
-        feedback: list[str] = []
-        if alignment.accuracy_score >= 95:
-            feedback.append("识别结果与原文非常接近，可以继续关注语速稳定性和停顿。")
-        elif alignment.accuracy_score >= 80:
-            feedback.append("大部分内容识别正确，请重点复习漏读或替换的词。")
-        else:
-            feedback.append("有较明显的漏读或误读，建议放慢速度，按短语分段练习。")
-        if alignment.missing_words:
-            feedback.append("漏词通常表示跳读，或对应位置发音不够清晰。")
-        if alignment.substitutions:
-            feedback.append("替换词通常提示发音、重音或连读不够稳定。")
-        if alignment.extra_words:
-            feedback.append("多出的词可能来自犹豫音、重复或朗读时插入的填充词。")
-        feedback.append(
-            "这是本地近似评分，依据转写相似度计算，不是专业音素级发音评分。"
-        )
         return SpeechPracticeReport(
             transcript=transcript,
             mode="local_faster_whisper",
@@ -133,7 +189,7 @@ class SpeechPracticeService:
             missing_words=alignment.missing_words,
             extra_words=alignment.extra_words,
             substitutions=alignment.substitutions,
-            feedback=feedback,
+            feedback=self._feedback_for_alignment(reference_text, alignment),
         )
 
 

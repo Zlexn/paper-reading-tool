@@ -59,6 +59,7 @@ def install_faster_whisper() -> None:
             "install",
             "--target",
             str(LOCAL_DEPS),
+            "--upgrade",
             "faster-whisper>=1.0.3",
         ]
     )
@@ -80,7 +81,7 @@ def main() -> None:
         action="store_true",
         help="Explicitly download/cache the faster-whisper small model for CPU use.",
     )
-    parser.add_argument("--model-size", default="small", help="Model size to check/download when requested.")
+    parser.add_argument("--model-size", default="tiny.en", help="Model size to check/download when requested.")
     args = parser.parse_args()
 
     if args.install:

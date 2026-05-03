@@ -801,12 +801,12 @@ def translate_paper(paper_id: str, force: bool = False) -> dict[str, Any]:
         return {"translated": 0, "glossary_terms": glossary_count, "translation_status": status, "translation_overview": overview}
 
     translated_count = 0
-    with get_connection() as conn:
-        for index in range(0, len(paragraphs), 6):
-            batch_rows = paragraphs[index : index + 6]
-            batch_payload = [{"id": row["id"], "text": row["original_text"]} for row in batch_rows]
-            translations = translate_paragraph_batch(batch_payload, glossary_terms=locked_terms)
-            translation_map = {item["id"]: item["translation"] for item in translations}
+    for index in range(0, len(paragraphs), 6):
+        batch_rows = paragraphs[index : index + 6]
+        batch_payload = [{"id": row["id"], "text": row["original_text"]} for row in batch_rows]
+        translations = translate_paragraph_batch(batch_payload, glossary_terms=locked_terms)
+        translation_map = {item["id"]: item["translation"] for item in translations}
+        with get_connection() as conn:
             for row in batch_rows:
                 translation = translation_map.get(row["id"], "")
                 if not translation:
@@ -817,6 +817,8 @@ def translate_paper(paper_id: str, force: bool = False) -> dict[str, Any]:
                     "UPDATE paragraphs SET translated_text = ?, translation_status = 'done', updated_at = ? WHERE id = ?",
                     (translation, now, row["id"]),
                 )
+            conn.commit()
+    with get_connection() as conn:
         _rebuild_paragraphs_fts(conn, paper_id)
         conn.commit()
 
@@ -1277,6 +1279,33 @@ def _assistant_question_for_intent(intent: AssistantIntent, question: str, selec
     return question
 
 
+def _paper_search_topic(paper: dict[str, Any], question: str) -> str:
+    cleaned_question = re.sub(
+        r"帮我|请|搜一下|搜索|检索|这个领域|这个方向|最新论文|相关论文|相似论文|有哪些|哪些|scholarly search|search|recent papers?|related papers?|similar papers?",
+        " ",
+        question,
+        flags=re.IGNORECASE,
+    )
+    cleaned_question = re.sub(r"\s+", " ", cleaned_question).strip(" ：:，,。.?")
+    if len(cleaned_question.split()) >= 2 and len(cleaned_question) >= 8:
+        return cleaned_question
+
+    title = str(paper.get("title") or "").strip()
+    if title and title.lower() != "untitled paper":
+        return title
+
+    paragraphs = paper.get("paragraphs", [])
+    if isinstance(paragraphs, list):
+        for paragraph in paragraphs[:12]:
+            if not isinstance(paragraph, dict):
+                continue
+            section = str(paragraph.get("section_title") or "").lower()
+            text = str(paragraph.get("original_text") or "").strip()
+            if "abstract" in section and len(text) > 80:
+                return text[:320]
+    return question
+
+
 def _answer_assistant_contextual(
     paper_id: str,
     question: str,
@@ -1315,14 +1344,16 @@ def _legal_link_counts(items: list[dict[str, Any]]) -> tuple[int, int]:
     pdf_count = 0
     link_count = 0
     for item in items:
+        has_pdf = bool(item.get("open_access_url"))
+        has_link = bool(item.get("url") or item.get("doi") or item.get("open_access_url"))
         links = item.get("links", [])
         if isinstance(links, list):
-            link_count += len([link for link in links if isinstance(link, dict) and link.get("url")])
-            pdf_count += len([link for link in links if isinstance(link, dict) and link.get("type") == "pdf" and link.get("url")])
-        elif item.get("url") or item.get("doi") or item.get("open_access_url"):
-            link_count += 1
-        if item.get("open_access_url"):
+            has_link = has_link or any(isinstance(link, dict) and bool(link.get("url")) for link in links)
+            has_pdf = has_pdf or any(isinstance(link, dict) and link.get("type") == "pdf" and bool(link.get("url")) for link in links)
+        if has_pdf:
             pdf_count += 1
+        if has_link:
+            link_count += 1
     return pdf_count, link_count
 
 
@@ -1358,11 +1389,13 @@ def paper_assistant(paper_id: str, question: str, selected_text: str = "", inten
         )
         confidence = "medium" if related_papers else "low"
     elif routed_intent == "external_scholarly_search":
-        source_result = search_external_scholarly_sources(question, limit=safe_limit)
+        paper = get_paper_detail(paper_id)
+        search_topic = _paper_search_topic(paper, question)
+        source_result = search_external_scholarly_sources(search_topic, limit=safe_limit)
         external_results = source_result["papers"]
         message = source_result["message"]
         answer = (
-            f"外部检索结果：找到 {len(external_results)} 条公开学术元数据记录，来源：{source_result['source']}。"
+            f"外部检索结果：以“{source_result.get('query') or search_topic}”检索到 {len(external_results)} 条公开学术元数据记录，来源：{source_result['source']}。"
             if external_results
             else source_result["message"]
         )

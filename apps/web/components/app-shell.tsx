@@ -1,7 +1,8 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 
 import { api } from '@/lib/api';
 import {
@@ -93,6 +94,13 @@ function assistantIntentLabel(intent: PaperAssistantIntent): string {
   return '论文问答';
 }
 
+function assistantScopeLabel(intent: PaperAssistantIntent): string {
+  if (intent === 'references_lookup') return '合法全文发现';
+  if (intent === 'related_papers') return '相似论文检索';
+  if (intent === 'external_scholarly_search') return '外部学术搜索';
+  return '论文内证据问答';
+}
+
 function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
   if (!rect || typeof window === 'undefined') {
     return null;
@@ -112,7 +120,7 @@ const QA_QUICK_ACTIONS: Array<{ label: string; question: string; intent: PaperAs
   { label: '总结全文', question: '总结这篇论文', intent: 'paper_summary' },
   { label: '解释方法', question: '这篇论文的方法是什么？请解释模型结构和流程。', intent: 'method_explanation' },
   { label: '贡献与不足', question: '这篇论文的贡献和不足是什么？', intent: 'contributions_limitations' },
-  { label: '参考文献/下载链接', question: '找到文中参考文献并提供下载链接', intent: 'references_lookup' },
+  { label: '合法全文', question: '找到文中参考文献并提供合法下载链接', intent: 'references_lookup' },
   { label: '相似论文', question: '这个论文相似的论文还有哪些？', intent: 'related_papers' },
   { label: '搜索这个方向', question: '帮我搜一下这个领域最新论文', intent: 'external_scholarly_search' },
 ];
@@ -292,6 +300,9 @@ export function AppShell() {
   }
 
   function closeSelectionUi() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     setSelectedText('');
     setSelectionAnchor(null);
     setSelectionPopoverPosition(null);
@@ -415,6 +426,9 @@ export function AppShell() {
         recorderRef.current.stop();
       }
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     };
   }, []);
 
@@ -857,6 +871,33 @@ export function AppShell() {
     recorderRef.current.stop();
   }
 
+  function speakSelectedText() {
+    if (!selectedText || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setSelectionError('当前浏览器不支持本地朗读。');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(selectedText);
+    utterance.lang = 'en-US';
+    utterance.rate = 0.88;
+    utterance.pitch = 1;
+    window.speechSynthesis.speak(utterance);
+    setSelectionError('');
+    setNotice('正在朗读所选英文。');
+  }
+
+  function renderAssistantSection(title: string, detail: string, children: ReactNode, isEmpty = false) {
+    return (
+      <section className={`assistant-section ${isEmpty ? 'is-empty' : ''}`}>
+        <header className="assistant-section-header">
+          <h3>{title}</h3>
+          <span>{detail}</span>
+        </header>
+        {children}
+      </section>
+    );
+  }
+
   function renderLibraryRail() {
     return (
       <aside className={`library-rail app-region ${leftCollapsed ? 'is-collapsed' : ''}`}>
@@ -997,6 +1038,7 @@ export function AppShell() {
 
             {assistantResult ? (
               <div className="qa-answer">
+                <p className="assistant-mode-chip">{assistantScopeLabel(assistantResult.intent)}</p>
                 <p className="result-score">
                   {assistantIntentLabel(assistantResult.intent)} · 置信度：{assistantResult.confidence}
                   {assistantResult.llm_step ? ` · ${formatDuration(assistantResult.llm_step.duration_seconds)}` : ''}
@@ -1007,121 +1049,140 @@ export function AppShell() {
                 {assistantResult.message ? <p className="empty-hint">{assistantResult.message}</p> : null}
 
                 {assistantResult.references.length > 0 ? (
-                  <div className="citation-list">
-                    {assistantResult.references.map((reference, index) => (
-                      <article key={`${reference.doi || reference.arxiv_id || reference.raw}-${index}`} className="citation-card related-paper-card">
-                        <strong>{reference.title || reference.raw}</strong>
-                        <p className="muted">
-                          {[reference.year, reference.venue, reference.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
-                        </p>
-                        {reference.title ? <p>{reference.raw}</p> : null}
-                        <div className="inline-actions">
-                          {reference.links.map((link, linkIndex) => (
-                            <a
-                              key={`${link.url}-${linkIndex}`}
-                              href={link.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-link"
-                            >
-                              {link.label}
-                            </a>
-                          ))}
-                          {reference.links.length === 0 && reference.open_access_url ? (
-                            <a href={reference.open_access_url} target="_blank" rel="noreferrer" className="text-link">
-                              打开公开 PDF
-                            </a>
-                          ) : null}
-                          {reference.links.length === 0 && reference.url ? (
-                            <a href={reference.url} target="_blank" rel="noreferrer" className="text-link">
-                              打开论文记录
-                            </a>
-                          ) : null}
-                          {reference.doi ? <span className="inline-meta">DOI {reference.doi}</span> : null}
-                          {reference.arxiv_id ? <span className="inline-meta">arXiv {reference.arxiv_id}</span> : null}
-                          <span className="inline-meta">来源 {reference.source}</span>
-                        </div>
-                        {!reference.open_access_url && reference.message ? <p className="empty-hint">{reference.message}</p> : null}
-                      </article>
-                    ))}
-                  </div>
+                  renderAssistantSection(
+                    '合法全文发现',
+                    `${assistantResult.references.length} 条参考文献`,
+                    <div className="citation-list">
+                      {assistantResult.references.map((reference, index) => (
+                        <article key={`${reference.doi || reference.arxiv_id || reference.raw}-${index}`} className="citation-card related-paper-card">
+                          <strong>{reference.title || reference.raw}</strong>
+                          <p className="muted">
+                            {[reference.year, reference.venue, reference.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                          </p>
+                          {reference.title ? <p>{reference.raw}</p> : null}
+                          <div className="inline-actions link-row">
+                            {reference.links.map((link, linkIndex) => (
+                              <a
+                                key={`${link.url}-${linkIndex}`}
+                                href={link.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-link"
+                                title={link.url}
+                              >
+                                {link.label}
+                              </a>
+                            ))}
+                            {reference.links.length === 0 && reference.open_access_url ? (
+                              <a href={reference.open_access_url} target="_blank" rel="noreferrer" className="text-link" title={reference.open_access_url}>
+                                打开公开 PDF
+                              </a>
+                            ) : null}
+                            {reference.links.length === 0 && reference.url ? (
+                              <a href={reference.url} target="_blank" rel="noreferrer" className="text-link" title={reference.url}>
+                                打开论文记录
+                              </a>
+                            ) : null}
+                            {reference.doi ? <span className="inline-meta wrap-anywhere">DOI {reference.doi}</span> : null}
+                            {reference.arxiv_id ? <span className="inline-meta wrap-anywhere">arXiv {reference.arxiv_id}</span> : null}
+                            <span className="inline-meta">来源 {reference.source}</span>
+                          </div>
+                          {!reference.open_access_url && reference.message ? <p className="empty-hint">{reference.message}</p> : null}
+                        </article>
+                      ))}
+                    </div>
+                  )
                 ) : null}
 
                 {assistantResult.related_papers.length > 0 ? (
-                  <div className="citation-list">
-                    {assistantResult.related_papers.map((paper) => (
-                      <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
-                        <strong>{paper.title}</strong>
-                        <p className="muted">
-                          {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
-                        </p>
-                        <p>{paper.reason}</p>
-                        {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
-                        <div className="inline-actions">
-                          {paper.url ? (
-                            <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
-                              打开论文记录
-                            </a>
-                          ) : null}
-                          {paper.open_access_pdf ? (
-                            <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link">
-                              打开公开 PDF
-                            </a>
-                          ) : null}
-                          {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
-                          <span className="inline-meta">来源 {paper.source}</span>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
+                  renderAssistantSection(
+                    '相似论文',
+                    `${assistantResult.related_papers.length} 条外部元数据`,
+                    <div className="citation-list">
+                      {assistantResult.related_papers.map((paper) => (
+                        <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
+                          <strong>{paper.title}</strong>
+                          <p className="muted">
+                            {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                          </p>
+                          <p>{paper.reason}</p>
+                          {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
+                          <div className="inline-actions link-row">
+                            {paper.url ? (
+                              <a href={paper.url} target="_blank" rel="noreferrer" className="text-link" title={paper.url}>
+                                打开论文记录
+                              </a>
+                            ) : null}
+                            {paper.open_access_pdf ? (
+                              <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link" title={paper.open_access_pdf}>
+                                打开公开 PDF
+                              </a>
+                            ) : null}
+                            {paper.doi ? <span className="inline-meta wrap-anywhere">DOI {paper.doi}</span> : null}
+                            {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
+                            <span className="inline-meta">来源 {paper.source}</span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )
                 ) : null}
 
                 {assistantResult.external_results.length > 0 ? (
-                  <div className="citation-list">
-                    {assistantResult.external_results.map((paper) => (
-                      <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
-                        <strong>{paper.title}</strong>
-                        <p className="muted">
-                          {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
-                        </p>
-                        <p>{paper.reason}</p>
-                        {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
-                        <div className="inline-actions">
-                          {paper.url ? (
-                            <a href={paper.url} target="_blank" rel="noreferrer" className="text-link">
-                              打开论文记录
-                            </a>
-                          ) : null}
-                          {paper.open_access_pdf ? (
-                            <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link">
-                              打开公开 PDF
-                            </a>
-                          ) : null}
-                          {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
-                          <span className="inline-meta">来源 {paper.source}</span>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
+                  renderAssistantSection(
+                    '外部学术搜索',
+                    `${assistantResult.external_results.length} 条公开记录`,
+                    <div className="citation-list">
+                      {assistantResult.external_results.map((paper) => (
+                        <article key={paper.id || paper.url || paper.title} className="citation-card related-paper-card">
+                          <strong>{paper.title}</strong>
+                          <p className="muted">
+                            {[paper.year, paper.venue, paper.authors.slice(0, 3).join(', ')].filter(Boolean).join(' · ') || '来源信息暂缺'}
+                          </p>
+                          <p>{paper.reason}</p>
+                          {paper.abstract ? <p>{paper.abstract.length > 220 ? `${paper.abstract.slice(0, 220)}...` : paper.abstract}</p> : null}
+                          <div className="inline-actions link-row">
+                            {paper.url ? (
+                              <a href={paper.url} target="_blank" rel="noreferrer" className="text-link" title={paper.url}>
+                                打开论文记录
+                              </a>
+                            ) : null}
+                            {paper.open_access_pdf ? (
+                              <a href={paper.open_access_pdf} target="_blank" rel="noreferrer" className="text-link" title={paper.open_access_pdf}>
+                                打开公开 PDF
+                              </a>
+                            ) : null}
+                            {paper.doi ? <span className="inline-meta wrap-anywhere">DOI {paper.doi}</span> : null}
+                            {typeof paper.citation_count === 'number' ? <span className="inline-meta">引用 {paper.citation_count}</span> : null}
+                            <span className="inline-meta">来源 {paper.source}</span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )
                 ) : null}
 
                 {assistantResult.evidence.length > 0 ? (
-                  <div className="citation-list">
-                    {assistantResult.evidence.map((context) => (
-                      <article key={context.id} className="citation-card">
-                        <strong>{context.section_title} · p.{context.page_number || '-'}</strong>
-                        <p>{context.original_text}</p>
-                        {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
-                      </article>
-                    ))}
-                  </div>
+                  renderAssistantSection(
+                    '论文内证据',
+                    `${assistantResult.evidence.length} 段`,
+                    <div className="citation-list">
+                      {assistantResult.evidence.map((context) => (
+                        <article key={context.id} className="citation-card">
+                          <strong>{context.section_title} · p.{context.page_number || '-'}</strong>
+                          <p>{context.original_text}</p>
+                          {context.translated_text ? <p className="muted">{context.translated_text}</p> : null}
+                        </article>
+                      ))}
+                    </div>
+                  )
                 ) : null}
 
                 {assistantResult.references.length === 0 &&
                 assistantResult.related_papers.length === 0 &&
                 assistantResult.external_results.length === 0 &&
                 assistantResult.evidence.length === 0 ? (
-                  <p className="empty-hint">没有可展示的证据条目；系统没有补造外部论文或链接。</p>
+                  renderAssistantSection('无可展示结果', '未命中', <p className="empty-hint">没有可展示的证据条目；系统没有补造外部论文或链接。</p>, true)
                 ) : null}
               </div>
             ) : (
@@ -1366,10 +1427,21 @@ export function AppShell() {
           <div className="popover-section">
             {selectedTextTranslate ? (
               <>
-                <p className="result-score">
-                  中文翻译 · {formatDuration(selectedTextTranslate.llm_step.duration_seconds)}
-                  {selectedTextTranslate.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}
-                </p>
+                <div className="result-title-row">
+                  <p className="result-score">
+                    中文翻译 · {formatDuration(selectedTextTranslate.llm_step.duration_seconds)}
+                    {selectedTextTranslate.llm_step.cache_hit_expected ? ' · 预计命中缓存' : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="ghost small-button"
+                    data-ignore-pdf-selection="true"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={speakSelectedText}
+                  >
+                    朗读英文
+                  </button>
+                </div>
                 <p>{selectedTextTranslate.translation}</p>
               </>
             ) : (

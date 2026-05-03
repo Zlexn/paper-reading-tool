@@ -109,12 +109,34 @@ CREATE TABLE IF NOT EXISTS speech_practice_results (
 );
 """
 
+SQLITE_BUSY_TIMEOUT_MS = 10000
+
+
+class ManagedConnection(sqlite3.Connection):
+    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
+        return False
+
 
 def get_connection() -> sqlite3.Connection:
     ensure_directories()
-    conn = sqlite3.connect(settings.db_path, check_same_thread=False)
+    conn = sqlite3.connect(
+        settings.db_path,
+        check_same_thread=False,
+        timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
+        factory=ManagedConnection,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 10000;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
     return conn
 
 
@@ -126,6 +148,10 @@ def db_cursor(commit: bool = False) -> Iterator[sqlite3.Cursor]:
         yield cursor
         if commit:
             conn.commit()
+    except Exception:
+        if commit:
+            conn.rollback()
+        raise
     finally:
         conn.close()
 

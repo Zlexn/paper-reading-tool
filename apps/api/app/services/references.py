@@ -45,6 +45,26 @@ def _clean_url(value: str) -> str:
     return _clean_text(value).rstrip(".,;)")
 
 
+def _metadata_query(item: dict[str, Any]) -> str:
+    title = _clean_text(item.get("title"))
+    if title:
+        return title
+    raw = _clean_text(NUMBERED_REFERENCE_PATTERN.sub("", str(item.get("raw") or "")))
+    if not raw:
+        return ""
+    raw = DOI_PATTERN.sub("", raw)
+    raw = URL_PATTERN.sub("", raw)
+    parts = [part.strip() for part in re.split(r"\.\s+", raw) if part.strip()]
+    for part in parts:
+        if YEAR_PATTERN.fullmatch(part):
+            continue
+        if re.search(r"\b(?:journal|proceedings|conference|transactions|doi|arxiv|vol|no|pp)\b", part, re.IGNORECASE):
+            continue
+        if len(part.split()) >= 4:
+            return part[:240]
+    return raw[:240]
+
+
 def _reference_section_started(section_title: str, text: str) -> bool:
     return bool(REFERENCE_SECTION_PATTERN.search(section_title) or REFERENCE_SECTION_PATTERN.fullmatch(text.strip(": ")))
 
@@ -203,6 +223,7 @@ def _semantic_headers() -> dict[str, str]:
 def _merge_metadata(item: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
     result = {**item}
     links = list(result.get("links") or [])
+    external_ids = metadata.get("externalIds") if isinstance(metadata.get("externalIds"), dict) else {}
     title = _clean_text(metadata.get("title"))
     if title and not result.get("title"):
         result["title"] = title
@@ -222,7 +243,7 @@ def _merge_metadata(item: dict[str, Any], metadata: dict[str, Any]) -> dict[str,
     venue = _clean_text(metadata.get("venue") or metadata.get("container-title"))
     if venue and not result.get("venue"):
         result["venue"] = venue
-    doi = _clean_doi(metadata.get("doi") or metadata.get("DOI") or "")
+    doi = _clean_doi(metadata.get("doi") or metadata.get("DOI") or external_ids.get("DOI") or "")
     if doi and not result.get("doi"):
         result["doi"] = doi
         result["url"] = result.get("url") or f"https://doi.org/{doi}"
@@ -301,7 +322,7 @@ def _semantic_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, An
         payload = response.json()
         if isinstance(payload, dict):
             return {**payload, "source": "semantic_scholar"}
-    title = _clean_text(item.get("title"))
+    title = _metadata_query(item)
     if title:
         response = client.get(
             "https://api.semanticscholar.org/graph/v1/paper/search",
@@ -341,7 +362,7 @@ def _crossref_lookup(client: httpx.Client, item: dict[str, Any]) -> dict[str, An
                 "links": message.get("link", []),
                 "source": "crossref",
             }
-    title = _clean_text(item.get("title"))
+    title = _metadata_query(item)
     if not title:
         return None
     response = client.get(

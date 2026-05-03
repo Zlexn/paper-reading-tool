@@ -321,7 +321,7 @@ export function PdfReader({ fileUrl, paperStatus, onSelection, onReaderScroll }:
         }
       },
       {
-        root: null,
+        root: readerRef.current,
         rootMargin: '900px 0px',
       }
     );
@@ -343,8 +343,12 @@ export function PdfReader({ fileUrl, paperStatus, onSelection, onReaderScroll }:
     if (!onReaderScroll) {
       return;
     }
-    window.addEventListener('scroll', onReaderScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onReaderScroll);
+    const element = readerRef.current;
+    if (!element) {
+      return;
+    }
+    element.addEventListener('scroll', onReaderScroll, { passive: true });
+    return () => element.removeEventListener('scroll', onReaderScroll);
   }, [onReaderScroll]);
 
   const renderedPages = Math.min(pageCount, visiblePages);

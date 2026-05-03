@@ -45,12 +45,10 @@ ensure_backend_deps() {
   fi
   rm -rf "$API_TEMP_DEPS_DIR"
   mkdir -p "$API_TEMP_DEPS_DIR"
-  log "Installing backend fallback deps into $API_TEMP_DEPS_DIR"
+  log "Installing missing backend fallback deps into $API_TEMP_DEPS_DIR"
   "$API_FALLBACK_PIP" install --target "$API_TEMP_DEPS_DIR" pypdf python-multipart
-  rm -rf "$API_LOCAL_DEPS_DIR"
-  mkdir -p "$API_LOCAL_DEPS_DIR"
   cp -R "$API_TEMP_DEPS_DIR"/. "$API_LOCAL_DEPS_DIR"/
-  log "Backend fallback deps copied to .local/api_deps"
+  log "Backend fallback deps merged into .local/api_deps"
 }
 
 ensure_node_runtime() {

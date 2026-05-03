@@ -82,7 +82,7 @@ def load_settings() -> Settings:
         deepseek_timeout_seconds=float(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "120")),
         auto_translate_on_ingest=_env_flag("AUTO_TRANSLATE_ON_INGEST", True),
         glossary_chunk_size=max(1, int(os.getenv("GLOSSARY_CHUNK_SIZE", "8"))),
-        whisper_model_size=os.getenv("WHISPER_MODEL_SIZE", "base"),
+        whisper_model_size=os.getenv("WHISPER_MODEL_SIZE", "tiny.en"),
         enable_azure_pronunciation=_env_flag("ENABLE_AZURE_PRONUNCIATION", False),
         azure_speech_key=os.getenv("AZURE_SPEECH_KEY", "").strip(),
         azure_speech_region=os.getenv("AZURE_SPEECH_REGION", "").strip(),
