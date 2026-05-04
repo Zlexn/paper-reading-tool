@@ -408,6 +408,114 @@ textarea {
   font-size: 0.76rem;
 }
 
+.runtime-settings-panel {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.runtime-settings-panel.is-open {
+  background: var(--surface-soft);
+}
+
+.runtime-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.runtime-settings-header h2,
+.runtime-settings-block h3 {
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.runtime-settings-header p,
+.runtime-settings-block p,
+.speech-copy,
+.runtime-status-card span,
+.runtime-path-grid span {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.runtime-settings-form {
+  display: grid;
+  gap: 12px;
+  padding: 0 14px 12px;
+}
+
+.runtime-settings-block {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.runtime-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.runtime-status-card {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-soft);
+}
+
+.runtime-model-help {
+  display: grid;
+  gap: 4px;
+}
+
+.runtime-model-help code {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.78rem;
+}
+
+.runtime-path-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.runtime-path-grid div {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-soft);
+}
+
+.runtime-path-grid strong {
+  font-size: 0.78rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.empty-state-meta {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  max-width: 460px;
+  margin: 0 auto;
+}
+
 .pdf-stage {
   position: relative;
   flex: 1 1 auto;
@@ -993,6 +1101,12 @@ textarea {
   .assistant-section-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .runtime-settings-header,
+  .runtime-toggle-row,
+  .runtime-path-grid {
+    grid-template-columns: 1fr;
   }
 
   .term-row,

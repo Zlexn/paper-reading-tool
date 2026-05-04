@@ -15,6 +15,13 @@ class SpeechAdapterError(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=4)
+def load_whisper_model(model_size: str):
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(model_size, device="cpu", compute_type="int8")
+
+
 class SpeechTranscriberAdapter:
     def is_available(self) -> bool:
         raise NotImplementedError
@@ -33,25 +40,41 @@ class FasterWhisperAdapter(SpeechTranscriberAdapter):
     def dependency_status(self) -> dict[str, object]:
         faster_whisper_available = importlib.util.find_spec("faster_whisper") is not None
         ffmpeg_path = shutil.which("ffmpeg") or ""
+        model_labels = {
+            "tiny.en": "tiny.en：最快，适合试用和普通电脑。",
+            "small": "small：较平衡，速度和准确率都较好。",
+            "medium": "medium：更准确，但 CPU 上较慢。",
+            "large": "large：最慢，占空间大，不建议默认使用。",
+        }
         return {
             "faster_whisper_available": faster_whisper_available,
             "ffmpeg_available": bool(ffmpeg_path),
             "ffmpeg_path": ffmpeg_path,
             "model_size": self.model_size,
-            "setup_command": "./scripts/setup_speech_local.sh --install",
-            "download_small_model_command": "./scripts/setup_speech_local.sh --install --download-small-model",
+            "model_label": model_labels.get(self.model_size, self.model_size),
+            "setup_command": f"./scripts/setup_speech_local.sh --install --model {self.model_size}",
+            "download_small_model_command": "./scripts/setup_speech_local.sh --install --model small",
+            "install_commands": {
+                "tiny.en": "./scripts/setup_speech_local.sh --install --model tiny.en",
+                "small": "./scripts/setup_speech_local.sh --install --model small",
+                "medium": "./scripts/setup_speech_local.sh --install --model medium",
+                "large": "./scripts/setup_speech_local.sh --install --model large",
+            },
+            "windows_install_commands": {
+                "tiny.en": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model tiny.en",
+                "small": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model small",
+                "medium": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model medium",
+                "large": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model large",
+            },
             "message": (
                 "本地语音评分可用。"
                 if faster_whisper_available and ffmpeg_path
-                else "本地语音评分未安装，请运行 ./scripts/setup_speech_local.sh --install；如需预先下载小模型，再追加 --download-small-model。"
+                else "本地语音评分未安装，请运行 ./scripts/setup_speech_local.sh --install --model tiny.en；若要平衡速度和准确率，可改用 small。"
             ),
         }
 
-    @lru_cache(maxsize=1)
     def _load_model(self):
-        from faster_whisper import WhisperModel
-
-        return WhisperModel(self.model_size, device="cpu", compute_type="int8")
+        return load_whisper_model(self.model_size)
 
     def transcribe(self, audio_path: Path) -> str:
         if not self.is_available():
@@ -97,15 +120,18 @@ class SpeechPracticeReport:
 
 class SpeechPracticeService:
     def __init__(self) -> None:
-        self.transcriber = FasterWhisperAdapter(settings.whisper_model_size)
         self.azure_adapter = AzurePronunciationAdapter()
 
-    def transcription_available(self) -> bool:
-        return self.transcriber.is_available()
+    def _transcriber(self) -> FasterWhisperAdapter:
+        return FasterWhisperAdapter(settings.speech_model_size)
 
-    def capabilities(self) -> dict[str, bool]:
+    def transcription_available(self) -> bool:
+        return self._transcriber().is_available()
+
+    def capabilities(self) -> dict[str, object]:
+        transcriber = self._transcriber()
         return {
-            **self.transcriber.dependency_status(),
+            **transcriber.dependency_status(),
             "azure_pronunciation_enabled": self.azure_adapter.is_enabled(),
         }
 
@@ -174,12 +200,13 @@ class SpeechPracticeService:
         return feedback
 
     def analyze(self, audio_path: Path, reference_text: str) -> SpeechPracticeReport:
-        if not self.transcriber.is_available():
+        transcriber = self._transcriber()
+        if not transcriber.is_available():
             raise SpeechAdapterError(
-                "本地语音评分模块不可用或未安装。请运行 ./scripts/setup_speech_local.sh --install 安装 faster-whisper，"
-                "并确认 ffmpeg 可用；如需预先下载小模型，再追加 --download-small-model。"
+                "本地语音评分模块不可用或未安装。请运行 ./scripts/setup_speech_local.sh --install --model tiny.en 安装 faster-whisper，"
+                "并确认 ffmpeg 可用；如需更平衡的速度和准确率，可改用 small。"
             )
-        transcript = self.transcriber.transcribe(audio_path)
+        transcript = transcriber.transcribe(audio_path)
         alignment = align_tokens(reference_text, transcript)
         return SpeechPracticeReport(
             transcript=transcript,

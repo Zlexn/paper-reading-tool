@@ -3,13 +3,51 @@ export type Capabilities = {
   faster_whisper_available: boolean;
   ffmpeg_available?: boolean;
   model_size?: string;
+  model_label?: string;
   setup_command?: string;
   download_small_model_command?: string;
+  install_commands?: Record<"tiny.en" | "small" | "medium" | "large", string>;
+  windows_install_commands?: Record<"tiny.en" | "small" | "medium" | "large", string>;
   message?: string;
   azure_pronunciation_enabled: boolean;
   related_papers_network_enabled?: boolean;
   scholarly_search_network_enabled?: boolean;
   unpaywall_configured?: boolean;
+};
+
+export const SPEECH_MODEL_SIZES = ["tiny.en", "small", "medium", "large"] as const;
+
+export type SpeechModelSize = (typeof SPEECH_MODEL_SIZES)[number];
+
+export type RuntimeSettings = {
+  config_file: string;
+  data_dir: string;
+  paper_dir: string;
+  audio_dir: string;
+  cache_dir: string;
+  models_dir: string;
+  db_path: string;
+  deepseek_configured: boolean;
+  deepseek_key_masked: string;
+  related_papers_enable_network: boolean;
+  scholarly_search_enable_network: boolean;
+  semantic_scholar_configured: boolean;
+  semantic_scholar_key_masked: string;
+  unpaywall_email: string;
+  speech_model_size: SpeechModelSize;
+  speech_model_options: Array<{ value: SpeechModelSize; label: string }>;
+};
+
+export type RuntimeSettingsUpdate = {
+  deepseek_api_key?: string;
+  clear_deepseek_api_key?: boolean;
+  related_papers_enable_network: boolean;
+  scholarly_search_enable_network: boolean;
+  semantic_scholar_api_key?: string;
+  clear_semantic_scholar_api_key?: boolean;
+  unpaywall_email: string;
+  speech_model_size: SpeechModelSize;
+  data_dir?: string;
 };
 
 export type TranslationOverview = {

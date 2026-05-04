@@ -136,23 +136,53 @@ This reports whether `faster-whisper` is importable, whether `ffmpeg` is on PATH
 Install the CPU-compatible local dependency into `.local/api_deps`:
 
 ```bash
-./scripts/setup_speech_local.sh --install
+./scripts/setup_speech_local.sh --install --model tiny.en
 ```
 
-Pre-download the small model only when you explicitly want the model cached locally:
+Choose a larger model only when you explicitly want the speed/accuracy tradeoff:
 
 ```bash
-./scripts/setup_speech_local.sh --install --download-small-model
+./scripts/setup_speech_local.sh --install --model small
+./scripts/setup_speech_local.sh --install --model medium
+./scripts/setup_speech_local.sh --install --model large
 ```
 
 Windows PowerShell wrappers delegate to the same WSL setup path:
 
 ```powershell
-.\scripts\windows\setup_speech_local.ps1 -Install
-.\scripts\windows\setup_speech_local.ps1 -Install -DownloadSmallModel
+.\scripts\windows\setup_speech_local.ps1 -Install -Model tiny.en
+.\scripts\windows\setup_speech_local.ps1 -Install -Model small
+.\scripts\windows\setup_speech_local.ps1 -Install -Model medium
+.\scripts\windows\setup_speech_local.ps1 -Install -Model large
 ```
 
+`tiny.en` is the default because it is fast enough for preview testing on ordinary CPUs. `medium` and `large` are available for advanced users, but are slower and should not be bundled or downloaded by default.
+
 The selected-text pronunciation UI uses real-time recording only and does not expose audio file upload. Scores are approximate transcript-similarity feedback, not professional phoneme-level pronunciation assessment.
+
+### Windows preview packaging
+
+The private preview packaging path uses an Electron shell plus a PyInstaller FastAPI backend executable. The app stores tester data in `%APPDATA%\PaperTool\`, including `config.json`, `app.db`, `papers\`, `audio\`, `cache\`, and `models\`.
+
+Build from a Windows environment with packaging dependencies installed:
+
+```powershell
+.\scripts\windows\package_windows_preview.ps1
+```
+
+Or from WSL for staging checks:
+
+```bash
+./scripts/package_windows_preview.sh
+```
+
+The package workflow excludes `.env`, `paper/`, `data/`, `.local/`, `node_modules/`, `.next/cache`, logs, PDFs, audio, SQLite databases, API keys, and model caches. Run the safety scan directly with:
+
+```bash
+./scripts/check_distribution_safety.sh dist/windows-preview
+```
+
+Limitations for this preview: no code signing, no auto-update, and possible Windows Defender false positives because the executable is unsigned.
 
 ### Paper assistant and legal scholarly search
 

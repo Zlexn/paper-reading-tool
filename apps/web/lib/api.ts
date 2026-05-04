@@ -18,6 +18,8 @@ import {
   ParagraphTranslationResponse,
   QaResponse,
   RelatedPaperSearchResponse,
+  RuntimeSettings,
+  RuntimeSettingsUpdate,
   SelectedTextExplainResponse,
   SelectedTextSpeechPracticeReport,
   SelectedTextReviewResponse,
@@ -28,10 +30,22 @@ import {
   UpdatedGlossaryTerm,
 } from "@/lib/types";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+function apiBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    const runtimeApiBaseUrl = window.__PAPER_TOOL_API_BASE_URL__;
+    if (runtimeApiBaseUrl) {
+      return runtimeApiBaseUrl;
+    }
+    const desktopApiBaseUrl = window.localStorage.getItem("paper-tool-api-base-url");
+    if (desktopApiBaseUrl) {
+      return desktopApiBaseUrl;
+    }
+  }
+  return process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${apiBaseUrl()}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
@@ -56,9 +70,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   capabilities: () => request<Capabilities>("/capabilities"),
+  settings: () => request<RuntimeSettings>("/settings"),
+  updateSettings: (payload: RuntimeSettingsUpdate) =>
+    request<RuntimeSettings>("/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   papers: () => request<PaperSummary[]>("/papers"),
   paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),
-  paperPdfUrl: (paperId: string) => `${API_BASE_URL}/papers/${paperId}/pdf`,
+  paperPdfUrl: (paperId: string) => `${apiBaseUrl()}/papers/${paperId}/pdf`,
   globalGlossary: () => request<GlobalGlossaryTerm[]>("/global-glossary"),
   updateGlobalGlossaryTerm: (globalTermId: string, payload: { translation: string; explanation: string }) =>
     request<UpdatedGlobalGlossaryTerm>(`/global-glossary/${globalTermId}`, {

@@ -22,6 +22,8 @@ __pycache__/
 # Node / frontend
 node_modules/
 apps/web/node_modules/
+apps/desktop/node_modules/
+apps/desktop/resources/
 .next/
 apps/web/.next/
 out/

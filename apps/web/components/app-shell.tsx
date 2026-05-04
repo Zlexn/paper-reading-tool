@@ -16,11 +16,13 @@ import {
   PaperAssistantResponse,
   PaperDetail,
   PaperSummary,
+  RuntimeSettings,
   SelectedTextExplainResponse,
   SelectedTextReviewResponse,
   SelectedTextSpeechPracticeReport,
   SelectedTextTranslateResponse,
 } from '@/lib/types';
+import { RuntimeSettingsPanel } from '@/components/runtime-settings-panel';
 
 const PdfReader = dynamic(
   () => import('@/components/pdf-reader').then((module) => module.PdfReader),
@@ -122,6 +124,12 @@ function selectionPoint(rect: PopoverAnchor | null): PopoverAnchor | null {
 
 const THEME_STORAGE_KEY = 'paper-tool-theme';
 const VIEWPORT_MARGIN = 8;
+const SPEECH_MODEL_COPY: Record<'tiny.en' | 'small' | 'medium' | 'large', string> = {
+  'tiny.en': 'tiny.en：最快，适合试用和普通电脑。',
+  small: 'small：较平衡，速度和准确率都较好。',
+  medium: 'medium：更准确，但 CPU 上较慢。',
+  large: 'large：最慢，占空间大，不建议默认使用。',
+};
 const QA_QUICK_ACTIONS: Array<{ label: string; question: string; intent: PaperAssistantIntent }> = [
   { label: '总结全文', question: '总结这篇论文', intent: 'paper_summary' },
   { label: '解释方法', question: '这篇论文的方法是什么？请解释模型结构和流程。', intent: 'method_explanation' },
@@ -184,6 +192,8 @@ export function AppShell() {
   const [selectedPaperId, setSelectedPaperId] = useState<string>('');
   const [paperDetail, setPaperDetail] = useState<PaperDetail | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettings | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [registerPath, setRegisterPath] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [qaQuestion, setQaQuestion] = useState('请用中文概括这篇论文的方法部分。');
@@ -252,6 +262,13 @@ export function AppShell() {
     return Boolean(paperDetail?.stored_pdf_path && paperDetail.stored_pdf_path !== 'pending');
   }, [paperDetail]);
 
+  const currentSpeechModelCopy = useMemo(() => {
+    if (!runtimeSettings) {
+      return '';
+    }
+    return SPEECH_MODEL_COPY[runtimeSettings.speech_model_size] || runtimeSettings.speech_model_size;
+  }, [runtimeSettings]);
+
   const popoverStyle = floatingStyle(selectionPopoverPosition);
   const resultPopoverStyle = floatingStyle(resultPopoverPosition);
 
@@ -293,6 +310,17 @@ export function AppShell() {
       });
       return nextState;
     });
+  }
+
+  async function loadRuntimeSettings() {
+    const nextSettings = await api.settings();
+    setRuntimeSettings(nextSettings);
+  }
+
+  async function refreshCapabilities() {
+    const [caps, glossary] = await Promise.all([api.capabilities(), api.globalGlossary()]);
+    setCapabilities(caps);
+    applyGlobalGlossaryState(glossary);
   }
 
   function resetSelectionResults() {
@@ -383,9 +411,9 @@ export function AppShell() {
   useEffect(() => {
     void (async () => {
       try {
-        const [caps, glossary] = await Promise.all([api.capabilities(), api.globalGlossary(), loadPapers()]);
-        setCapabilities(caps);
-        applyGlobalGlossaryState(glossary);
+        await loadRuntimeSettings();
+        await refreshCapabilities();
+        await loadPapers();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load the application');
       }
@@ -751,6 +779,15 @@ export function AppShell() {
   async function refreshGlobalGlossary() {
     const glossary = await api.globalGlossary();
     applyGlobalGlossaryState(glossary);
+  }
+
+  async function saveRuntimeSettings(payload: Parameters<typeof api.updateSettings>[0]) {
+    await runTask(async () => {
+      const nextSettings = await api.updateSettings(payload);
+      setRuntimeSettings(nextSettings);
+      await refreshCapabilities();
+      setNotice('本地设置已保存。');
+    });
   }
 
   async function handleExportLockedGlossary() {
@@ -1795,6 +1832,15 @@ export function AppShell() {
                   </div>
                 </div>
 
+                <RuntimeSettingsPanel
+                  settings={runtimeSettings}
+                  capabilities={capabilities}
+                  open={settingsOpen}
+                  loading={loading}
+                  onOpenChange={setSettingsOpen}
+                  onSave={saveRuntimeSettings}
+                />
+
                 {paperDetail.error_message ? <p className="error-banner compact-banner">{paperDetail.error_message}</p> : null}
 
                 {renderTermsDrawer()}
@@ -1838,7 +1884,16 @@ export function AppShell() {
                   {darkMode ? '切换日间模式' : '切换夜间模式'}
                 </button>
                 <h2>选择一篇论文</h2>
-                <p>选择左侧论文后，中心会直接进入 PDF 阅读。</p>
+                <p>选择左侧论文后，中心会直接进入 PDF 阅读；设置会在顶部单独打开。</p>
+                {runtimeSettings ? (
+                  <div className="empty-state-meta">
+                    <p>当前语音模型：{runtimeSettings.speech_model_size}</p>
+                    <p>{currentSpeechModelCopy}</p>
+                    <button type="button" className="ghost small-button" onClick={() => setSettingsOpen(true)}>
+                      打开设置
+                    </button>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>

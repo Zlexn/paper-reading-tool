@@ -2,6 +2,7 @@
 const disableEvalDevtoolPluginName = 'DisableEvalDevtoolForPdfJsPlugin';
 
 const nextConfig = {
+  output: process.env.PAPER_TOOL_STATIC_EXPORT === '1' ? 'export' : undefined,
   experimental: {
     typedRoutes: false,
   },

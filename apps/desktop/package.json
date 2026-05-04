@@ -1,0 +1,47 @@
+{
+  "name": "paper-tool-desktop",
+  "version": "0.1.0-preview",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win nsis --x64"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "local.paper-tool.preview",
+    "productName": "PaperTool",
+    "directories": {
+      "output": "../../dist/windows-preview"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "startup-error.html",
+      "package.json",
+      "resources/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "resources"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PaperTool"
+    }
+  }
+}

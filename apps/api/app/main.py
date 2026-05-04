@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.config import settings
+from app.config import load_desktop_config, reload_settings, save_desktop_config, settings
 from app.db import init_db
 from app.services.papers import (
     delete_global_glossary_term,
@@ -109,6 +109,55 @@ class UpdateGlobalGlossaryTermRequest(BaseModel):
     explanation: str = ""
 
 
+class RuntimeSettingsRequest(BaseModel):
+    deepseek_api_key: str | None = None
+    clear_deepseek_api_key: bool = False
+    related_papers_enable_network: bool = False
+    scholarly_search_enable_network: bool = False
+    semantic_scholar_api_key: str | None = None
+    clear_semantic_scholar_api_key: bool = False
+    unpaywall_email: str = ""
+    speech_model_size: str = "tiny.en"
+    data_dir: str | None = None
+
+
+ALLOWED_SPEECH_MODEL_SIZES = {"tiny.en", "small", "medium", "large"}
+
+
+def masked_secret(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "********"
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def runtime_settings_payload() -> dict:
+    return {
+        "config_file": str(settings.config_file),
+        "data_dir": str(settings.data_dir),
+        "paper_dir": str(settings.paper_dir),
+        "audio_dir": str(settings.audio_dir),
+        "cache_dir": str(settings.cache_dir),
+        "models_dir": str(settings.models_dir),
+        "db_path": str(settings.db_path),
+        "deepseek_configured": bool(settings.deepseek_api_key),
+        "deepseek_key_masked": masked_secret(settings.deepseek_api_key),
+        "related_papers_enable_network": settings.related_papers_enable_network,
+        "scholarly_search_enable_network": settings.scholarly_search_enable_network,
+        "semantic_scholar_configured": bool(settings.semantic_scholar_api_key),
+        "semantic_scholar_key_masked": masked_secret(settings.semantic_scholar_api_key),
+        "unpaywall_email": settings.unpaywall_email,
+        "speech_model_size": settings.speech_model_size,
+        "speech_model_options": [
+            {"value": "tiny.en", "label": "tiny.en：最快，适合试用和普通电脑。"},
+            {"value": "small", "label": "small：较平衡，速度和准确率都较好。"},
+            {"value": "medium", "label": "medium：更准确，但 CPU 上较慢。"},
+            {"value": "large", "label": "large：最慢，占空间大，不建议默认使用。"},
+        ],
+    }
+
+
 app = FastAPI(title=settings.app_name)
 app.add_middleware(
     CORSMiddleware,
@@ -132,6 +181,60 @@ async def health() -> dict:
 @app.get("/capabilities")
 async def capabilities() -> dict:
     return get_capabilities()
+
+
+@app.get("/settings")
+async def get_runtime_settings() -> dict:
+    return runtime_settings_payload()
+
+
+@app.put("/settings")
+async def update_runtime_settings(request: RuntimeSettingsRequest) -> dict:
+    speech_model_size = request.speech_model_size.strip().lower()
+    if speech_model_size == "tiny":
+        speech_model_size = "tiny.en"
+    if speech_model_size not in ALLOWED_SPEECH_MODEL_SIZES:
+        raise HTTPException(status_code=400, detail="Unsupported speech model size")
+
+    existing = load_desktop_config()
+    next_config = dict(existing)
+    if request.data_dir and request.data_dir.strip():
+        data_dir = Path(request.data_dir).expanduser().resolve()
+        next_config["data_dir"] = str(data_dir)
+        next_config["paper_dir"] = str(data_dir / "papers")
+        next_config["audio_dir"] = str(data_dir / "audio")
+        next_config["cache_dir"] = str(data_dir / "cache")
+        next_config["models_dir"] = str(data_dir / "models")
+        next_config["db_path"] = str(data_dir / "app.db")
+    else:
+        next_config.setdefault("data_dir", str(settings.data_dir))
+        next_config.setdefault("paper_dir", str(settings.paper_dir))
+        next_config.setdefault("audio_dir", str(settings.audio_dir))
+        next_config.setdefault("cache_dir", str(settings.cache_dir))
+        next_config.setdefault("models_dir", str(settings.models_dir))
+        next_config.setdefault("db_path", str(settings.db_path))
+
+    if request.clear_deepseek_api_key:
+        next_config.pop("deepseek_api_key", None)
+    elif request.deepseek_api_key is not None and request.deepseek_api_key.strip():
+        next_config["deepseek_api_key"] = request.deepseek_api_key.strip()
+
+    if request.clear_semantic_scholar_api_key:
+        next_config.pop("semantic_scholar_api_key", None)
+    elif request.semantic_scholar_api_key is not None and request.semantic_scholar_api_key.strip():
+        next_config["semantic_scholar_api_key"] = request.semantic_scholar_api_key.strip()
+
+    next_config["related_papers_enable_network"] = request.related_papers_enable_network
+    next_config["scholarly_search_enable_network"] = request.scholarly_search_enable_network
+    next_config["unpaywall_email"] = request.unpaywall_email.strip()
+    next_config["speech_model_size"] = speech_model_size
+
+    save_desktop_config(next_config)
+    reload_settings()
+    from app.db import init_db as refresh_db
+
+    refresh_db()
+    return runtime_settings_payload()
 
 
 @app.get("/papers")

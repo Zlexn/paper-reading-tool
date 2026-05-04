@@ -17,10 +17,23 @@ class DeepSeekClient:
     provider = "deepseek"
 
     def __init__(self) -> None:
-        self.base_url = settings.deepseek_base_url
-        self.model = settings.deepseek_model
-        self.api_key = settings.deepseek_api_key
-        self.timeout = settings.deepseek_timeout_seconds
+        self._settings = settings
+
+    @property
+    def base_url(self) -> str:
+        return self._settings.deepseek_base_url
+
+    @property
+    def model(self) -> str:
+        return self._settings.deepseek_model
+
+    @property
+    def api_key(self) -> str:
+        return self._settings.deepseek_api_key
+
+    @property
+    def timeout(self) -> float:
+        return self._settings.deepseek_timeout_seconds
 
     def _request_timeout(self, timeout_seconds: float | None) -> httpx.Timeout:
         total = timeout_seconds if timeout_seconds is not None else self.timeout

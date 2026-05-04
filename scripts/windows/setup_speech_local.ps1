@@ -1,5 +1,6 @@
 param(
     [switch]$Install,
+    [string]$Model = "tiny.en",
     [switch]$DownloadSmallModel
 )
 
@@ -9,6 +10,11 @@ $forwardArgs = @()
 if ($Install) {
     $forwardArgs += "--install"
 }
+if ($DownloadSmallModel) {
+    $Model = "small"
+}
+$forwardArgs += "--model"
+$forwardArgs += $Model
 if ($DownloadSmallModel) {
     $forwardArgs += "--download-small-model"
 }

@@ -77,25 +77,34 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Check optional local speech scoring dependencies.")
     parser.add_argument("--install", action="store_true", help="Install faster-whisper into .local/api_deps.")
     parser.add_argument(
+        "--model",
+        default="tiny.en",
+        choices=["tiny.en", "small", "medium", "large"],
+        help="Model size to install or inspect.",
+    )
+    parser.add_argument(
         "--download-small-model",
         action="store_true",
-        help="Explicitly download/cache the faster-whisper small model for CPU use.",
+        help="Backward-compatible alias for downloading the small model.",
     )
-    parser.add_argument("--model-size", default="tiny.en", help="Model size to check/download when requested.")
     args = parser.parse_args()
+    model_requested = "--model" in sys.argv or any(item.startswith("--model=") for item in sys.argv)
 
     if args.install:
         install_faster_whisper()
 
     faster_whisper_available = dependency_available("faster_whisper")
     if args.download_small_model:
+        args.model = "small"
+        model_requested = True
+    if model_requested:
         if not faster_whisper_available:
             raise RuntimeError("faster-whisper is not installed. Run with --install before --download-small-model.")
-        download_model(args.model_size)
+        download_model(args.model)
         faster_whisper_available = dependency_available("faster_whisper")
 
     ffmpeg_path = shutil.which("ffmpeg")
-    model_status = model_cache_hint(args.model_size)
+    model_status = model_cache_hint(args.model)
     checks = {
         "local_deps_dir": str(LOCAL_DEPS),
         "faster_whisper_available": faster_whisper_available,
@@ -103,9 +112,9 @@ def main() -> None:
         "ffmpeg_path": ffmpeg_path or "",
         **model_status,
         "install_command": "./scripts/setup_speech_local.sh --install",
-        "download_small_model_command": "./scripts/setup_speech_local.sh --install --download-small-model",
-        "windows_install_command": ".\\scripts\\windows\\setup_speech_local.ps1 -Install",
-        "windows_download_small_model_command": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -DownloadSmallModel",
+        "download_small_model_command": "./scripts/setup_speech_local.sh --install --model small",
+        "windows_install_command": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model tiny.en",
+        "windows_download_small_model_command": ".\\scripts\\windows\\setup_speech_local.ps1 -Install -Model small",
         "message": (
             "本地语音评分依赖可用。"
             if faster_whisper_available and ffmpeg_path
