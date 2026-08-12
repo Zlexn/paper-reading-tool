@@ -487,6 +487,16 @@ textarea {
   font-size: 0.78rem;
 }
 
+.runtime-model-help button {
+  justify-self: start;
+}
+
+.runtime-model-help span {
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
 .runtime-path-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

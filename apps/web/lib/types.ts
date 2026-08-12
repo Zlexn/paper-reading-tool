@@ -4,6 +4,7 @@ export type Capabilities = {
   ffmpeg_available?: boolean;
   model_size?: string;
   model_label?: string;
+  models_dir?: string;
   setup_command?: string;
   download_small_model_command?: string;
   install_commands?: Record<"tiny.en" | "small" | "medium" | "large", string>;
@@ -48,6 +49,14 @@ export type RuntimeSettingsUpdate = {
   unpaywall_email: string;
   speech_model_size: SpeechModelSize;
   data_dir?: string;
+};
+
+export type SpeechModelInstallResult = {
+  installed: boolean;
+  model_size: SpeechModelSize;
+  models_dir: string;
+  message: string;
+  capabilities: Capabilities;
 };
 
 export type TranslationOverview = {

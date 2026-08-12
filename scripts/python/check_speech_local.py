@@ -12,7 +12,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_DEPS = REPO_ROOT / ".local" / "api_deps"
-FALLBACK_PYTHON = Path("${PAPER_TOOL_PYTHON:-python3}")
+FALLBACK_PYTHON = Path(sys.executable)
 
 
 def dependency_available(name: str) -> bool:

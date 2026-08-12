@@ -48,6 +48,7 @@ from app.services.papers import (
     update_glossary_term,
 )
 from app.services.speech import SpeechAdapterError
+from app.services.speech_model_installer import SpeechModelInstallError, install_speech_model, normalize_speech_model_size
 
 
 class RegisterPaperRequest(BaseModel):
@@ -121,6 +122,18 @@ class RuntimeSettingsRequest(BaseModel):
     data_dir: str | None = None
 
 
+class SpeechModelInstallRequest(BaseModel):
+    model_size: str = "tiny.en"
+
+
+class SpeechModelInstallResponse(BaseModel):
+    installed: bool
+    model_size: str
+    models_dir: str
+    message: str
+    capabilities: dict
+
+
 ALLOWED_SPEECH_MODEL_SIZES = {"tiny.en", "small", "medium", "large"}
 
 
@@ -171,23 +184,29 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
-
-
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok", "app": settings.app_name}
-
-
 @app.get("/capabilities")
 async def capabilities() -> dict:
     return get_capabilities()
-
-
+@app.post("/speech/model/install")
+async def install_local_speech_model(request: SpeechModelInstallRequest) -> SpeechModelInstallResponse:
+    try:
+        model_size = normalize_speech_model_size(request.model_size)
+        result = install_speech_model(model_size, settings.models_dir)
+    except SpeechModelInstallError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SpeechModelInstallResponse(
+        installed=bool(result["installed"]),
+        model_size=str(result["model_size"]),
+        models_dir=str(result["models_dir"]),
+        message=str(result["message"]),
+        capabilities=get_capabilities(),
+    )
 @app.get("/settings")
 async def get_runtime_settings() -> dict:
     return runtime_settings_payload()
-
-
 @app.put("/settings")
 async def update_runtime_settings(request: RuntimeSettingsRequest) -> dict:
     speech_model_size = request.speech_model_size.strip().lower()

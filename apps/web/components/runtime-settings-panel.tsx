@@ -12,6 +12,7 @@ type RuntimeSettingsPanelProps = {
   loading: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (payload: RuntimeSettingsUpdate) => Promise<void>;
+  onInstallSpeechModel: (modelSize: SpeechModelSize) => Promise<void>;
 };
 
 function maskConfigPath(path: string): string {
@@ -28,6 +29,7 @@ export function RuntimeSettingsPanel({
   loading,
   onOpenChange,
   onSave,
+  onInstallSpeechModel,
 }: RuntimeSettingsPanelProps) {
   const [deepseekKey, setDeepseekKey] = useState('');
   const [clearDeepseekKey, setClearDeepseekKey] = useState(false);
@@ -38,6 +40,7 @@ export function RuntimeSettingsPanel({
   const [unpaywallEmail, setUnpaywallEmail] = useState('');
   const [speechModelSize, setSpeechModelSize] = useState<SpeechModelSize>('tiny.en');
   const [dataDir, setDataDir] = useState('');
+  const [installingSpeechModel, setInstallingSpeechModel] = useState(false);
 
   useEffect(() => {
     if (!settings) {
@@ -95,6 +98,15 @@ export function RuntimeSettingsPanel({
     setClearDeepseekKey(false);
     setSemanticScholarKey('');
     setClearSemanticScholarKey(false);
+  }
+
+  async function handleInstallSpeechModel() {
+    setInstallingSpeechModel(true);
+    try {
+      await onInstallSpeechModel(speechModelSize);
+    } finally {
+      setInstallingSpeechModel(false);
+    }
   }
 
   return (
@@ -190,8 +202,16 @@ export function RuntimeSettingsPanel({
             </select>
             <p className="speech-copy">{settings.speech_model_options.find((item) => item.value === speechModelSize)?.label}</p>
             <div className="runtime-model-help">
-              <span>安装命令</span>
-              <code>{`./scripts/setup_speech_local.sh --install --model ${speechModelSize}`}</code>
+              <span>一键安装会联网下载所选模型，模型只保存到本机数据目录，不会上传论文或音频。</span>
+              <button
+                type="button"
+                className="small-button"
+                disabled={loading || installingSpeechModel}
+                onClick={handleInstallSpeechModel}
+              >
+                {installingSpeechModel ? '正在安装模型...' : `安装 ${speechModelSize} 模型`}
+              </button>
+              <code>{capabilities?.models_dir || settings.models_dir}</code>
             </div>
           </section>
 

@@ -21,6 +21,7 @@ import {
   SelectedTextReviewResponse,
   SelectedTextSpeechPracticeReport,
   SelectedTextTranslateResponse,
+  SpeechModelSize,
 } from '@/lib/types';
 import { RuntimeSettingsPanel } from '@/components/runtime-settings-panel';
 
@@ -787,6 +788,15 @@ export function AppShell() {
       setRuntimeSettings(nextSettings);
       await refreshCapabilities();
       setNotice('本地设置已保存。');
+    });
+  }
+
+  async function installSpeechModel(modelSize: SpeechModelSize) {
+    await runTask(async () => {
+      const result = await api.installSpeechModel(modelSize);
+      setCapabilities(result.capabilities);
+      await loadRuntimeSettings();
+      setNotice(result.message);
     });
   }
 
@@ -1839,6 +1849,7 @@ export function AppShell() {
                   loading={loading}
                   onOpenChange={setSettingsOpen}
                   onSave={saveRuntimeSettings}
+                  onInstallSpeechModel={installSpeechModel}
                 />
 
                 {paperDetail.error_message ? <p className="error-banner compact-banner">{paperDetail.error_message}</p> : null}

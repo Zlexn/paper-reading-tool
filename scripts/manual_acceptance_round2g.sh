@@ -30,5 +30,5 @@ Notes
 - This script does not call DeepSeek.
 - This script does not open a browser for you.
 - The local paper folder for register-path testing is:
-  /mnt/c/Users/张乐航/Desktop/英文学习软件/paper
+  ./paper
 EOF

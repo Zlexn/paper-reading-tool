@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; width: 1500px; height: 950px; background: #eef3fb; font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif; color: #172033; }
+.shell { padding: 34px; height: 100%; }
+.window { height: 100%; background: #fff; border: 1px solid #cbd5e1; border-radius: 22px; box-shadow: 0 22px 55px rgba(15,23,42,.2); overflow: hidden; }
+.header { padding: 24px 30px; background: linear-gradient(90deg, #0f2e55, #1f4e79); color: #fff; }
+.header h1 { margin: 0 0 6px; font-size: 28px; }
+.header p { margin: 0; opacity: .86; }
+.content { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; padding: 28px 30px; }
+.panel { border: 1px solid #dbe3ef; border-radius: 18px; background: #f8fafc; padding: 20px; min-height: 350px; }
+h2 { margin: 0 0 14px; color: #0f2e55; font-size: 22px; }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+th, td { border: 1px solid #dbe3ef; padding: 11px; text-align: left; vertical-align: top; }
+th { background: #eff6ff; color: #1d4ed8; }
+.lock { color: #047857; font-weight: 700; }
+.field { background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 12px 14px; margin: 10px 0; display: flex; justify-content: space-between; gap: 12px; }
+.field b { color: #0f172a; }
+.mask { color: #64748b; font-family: Consolas, monospace; }
+.toggle { background: #dcfce7; color: #047857; padding: 4px 9px; border-radius: 999px; border: 1px solid #86efac; }
+.actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+.actions span { background: #eaf2ff; color: #1d4ed8; border: 1px solid #bfdbfe; border-radius: 999px; padding: 7px 11px; font-weight: 600; }
+.note { background: #fff7ed; border: 1px solid #fed7aa; color: #7c2d12; border-radius: 14px; padding: 14px; line-height: 1.65; margin-top: 14px; }
+</style>
+</head>
+<body>
+<div class="shell"><div class="window">
+  <div class="header"><h1>术语库与运行时配置</h1><p>把一次性模型输出沉淀为可复用的阅读资产，并支持本地安全配置。</p></div>
+  <div class="content">
+    <section class="panel">
+      <h2>论文术语库</h2>
+      <table>
+        <tr><th>术语</th><th>中文翻译</th><th>状态</th></tr>
+        <tr><td>full-text index</td><td>全文索引</td><td class="lock">已锁定</td></tr>
+        <tr><td>grounded QA</td><td>基于证据的问答</td><td class="lock">已锁定</td></tr>
+        <tr><td>local-first MVP</td><td>本地优先最小可行产品</td><td>可编辑</td></tr>
+        <tr><td>speech adapter</td><td>语音适配器</td><td>可编辑</td></tr>
+      </table>
+      <div class="actions"><span>AI 抽取</span><span>人工锁定</span><span>导出到全局库</span><span>跨论文复用</span><span>批量应用</span></div>
+      <div class="note">术语库的作用不是简单存词，而是让同一研究方向的多篇论文可以共享翻译习惯，减少重复查词和术语不一致。</div>
+    </section>
+    <section class="panel">
+      <h2>运行时配置</h2>
+      <div class="field"><b>DeepSeek API Key</b><span class="mask">sk-c...fc73</span></div>
+      <div class="field"><b>相关论文网络检索</b><span class="toggle">已启用</span></div>
+      <div class="field"><b>外部学术搜索</b><span class="toggle">已启用</span></div>
+      <div class="field"><b>Unpaywall Email</b><span class="mask">本地配置</span></div>
+      <div class="field"><b>语音模型</b><span class="mask">tiny.en</span></div>
+      <div class="field"><b>数据目录</b><span class="mask">%APPDATA% / PaperTool</span></div>
+      <div class="note">敏感信息本地保存，前端只展示掩码。未配置模型或检索开关时，系统会降级为本地检索或返回明确提示。</div>
+    </section>
+  </div>
+</div></div>
+</body>
+</html>

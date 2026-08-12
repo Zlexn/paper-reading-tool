@@ -31,7 +31,7 @@ http://127.0.0.1:3000
 5. Keep one real paper ready from:
 
 ```text
-/mnt/c/Users/张乐航/Desktop/英文学习软件/paper
+./paper
 ```
 
 ## Acceptance Scope

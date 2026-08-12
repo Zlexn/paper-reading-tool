@@ -8,6 +8,7 @@ import re
 import shutil
 
 from app.config import settings
+from app.services.speech_model_installer import configure_model_cache
 from app.utils.text import align_tokens
 
 
@@ -52,6 +53,7 @@ class FasterWhisperAdapter(SpeechTranscriberAdapter):
             "ffmpeg_path": ffmpeg_path,
             "model_size": self.model_size,
             "model_label": model_labels.get(self.model_size, self.model_size),
+            "models_dir": str(configure_model_cache(settings.models_dir)),
             "setup_command": f"./scripts/setup_speech_local.sh --install --model {self.model_size}",
             "download_small_model_command": "./scripts/setup_speech_local.sh --install --model small",
             "install_commands": {

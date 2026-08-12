@@ -67,7 +67,7 @@ What it does:
 
 This uses:
 
-- fallback Python: `${PAPER_TOOL_PYTHON:-python3}`
+- fallback Python: `python3`
 - fallback Python deps: `.local/api_deps`
 - app module path: `apps/api`
 
@@ -176,7 +176,11 @@ Or from WSL for staging checks:
 ./scripts/package_windows_preview.sh
 ```
 
-The package workflow excludes `.env`, `paper/`, `data/`, `.local/`, `node_modules/`, `.next/cache`, logs, PDFs, audio, SQLite databases, API keys, and model caches. Run the safety scan directly with:
+The installer does not include developer API keys, `.env` files, local PDFs, SQLite databases, uploaded audio, caches, or speech model files. Users enter their own DeepSeek and optional scholarly-search settings inside the app. Those settings are stored locally in `%APPDATA%\PaperTool\config.json`.
+
+Local speech models are not bundled. In the app settings panel, users can select `tiny.en`, `small`, `medium`, or `large` and click the install button. The model downloads to `%APPDATA%\PaperTool\models\`; the app does not upload papers or audio during model installation.
+
+The package workflow runs a safety scan for `.env`, `paper/`, `data/`, `.local/`, `node_modules/`, `.next/cache`, logs, PDFs, audio, SQLite databases, API keys, and model caches. Run the safety scan directly with:
 
 ```bash
 ./scripts/check_distribution_safety.sh dist/windows-preview
@@ -264,7 +268,7 @@ If you need the raw commands instead of scripts, the main working backend fallba
 
 ```bash
 PYTHONPATH=".local/api_deps:apps/api" \
-  ${PAPER_TOOL_PYTHON:-python3} -m uvicorn app.main:app \
+  python3 -m uvicorn app.main:app \
   --host 127.0.0.1 --port 8000
 ```
 
@@ -278,7 +282,7 @@ PATH="/tmp/node-v20.18.0-linux-x64/bin:$PATH" \
 
 ## Important environment variables
 
-From [`.env.example`](/mnt/c/Users/张乐航/Desktop/英文学习软件/.env.example):
+From [`.env.example`](./.env.example):
 
 - `DB_PATH`: SQLite database path
 - `PAPER_DIR`: local PDF storage

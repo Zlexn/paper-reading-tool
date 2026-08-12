@@ -60,3 +60,25 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 .codex
+
+# Personal and local tool configs
+.claude/
+.idea/
+.superpowers/
+docs/superpowers/
+
+# Local paper library (copyrighted PDFs)
+paper/
+
+# Local data and models
+data/models/
+
+# Build artifacts
+build/
+
+# PyInstaller spec (contains local paths)
+*.spec
+
+# Personal documents
+*.docx
+*.cmd

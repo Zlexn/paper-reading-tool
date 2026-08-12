@@ -18,15 +18,14 @@ Developer API keys, local papers, databases, audio recordings, caches, and `.env
 
 The backend listens only on `127.0.0.1`.
 
-## First-Run Setup
+## First-run setup
 
-Open Settings in the app.
-
-- Enter your own DeepSeek API key if you want smart assistant, selection translation, explanation, or translation review.
-- Enable external scholarly search only if you want public metadata lookup.
-- Add a Semantic Scholar key if you have one.
-- Add an Unpaywall email if you want better open-access link discovery.
-- Choose a speech scoring model.
+1. Install or open PaperTool.
+2. Open **设置**.
+3. Enter your own DeepSeek API Key if you want smart translation, assistant answers, glossary extraction, or translation review.
+4. Optionally enter a Semantic Scholar API Key and Unpaywall email for public scholarly metadata lookup.
+5. Leave external scholarly search disabled unless you intentionally want network lookup.
+6. For speech scoring, choose `tiny.en` first and click the model install button. The model is downloaded to `%APPDATA%\PaperTool\models\` and is not bundled with the installer.
 
 Saved keys are masked in the UI after save.
 
@@ -42,16 +41,7 @@ Other choices:
 - `medium`: more accurate, slower on CPU.
 - `large`: slowest and large on disk; not recommended as default.
 
-Speech scoring is optional. If it is not installed, recording and read-aloud practice still work, but scoring shows an unavailable message.
-
-Developer install commands:
-
-```powershell
-.\scripts\windows\setup_speech_local.ps1 -Install -Model tiny.en
-.\scripts\windows\setup_speech_local.ps1 -Install -Model small
-.\scripts\windows\setup_speech_local.ps1 -Install -Model medium
-.\scripts\windows\setup_speech_local.ps1 -Install -Model large
-```
+Speech scoring is optional. If it is not installed, recording and read-aloud practice still work, but scoring shows an unavailable message. Use the in-app model install button from **设置** instead of developer setup scripts during preview testing.
 
 ## What To Test
 
@@ -82,6 +72,10 @@ The app stores:
 - `audio\`
 - `cache\`
 - `models\`
+
+## Privacy note
+
+The preview installer excludes developer secrets, `.env` files, local papers, databases, audio recordings, caches, and speech model files. Runtime data is created under `%APPDATA%\PaperTool\`. API keys entered in the app remain in that local config file and are shown back only in masked form.
 
 The preview package should not contain your PDFs, recordings, database, model cache, or API keys.
 

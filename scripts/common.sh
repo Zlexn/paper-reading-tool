@@ -51,8 +51,20 @@ ensure_backend_deps() {
   log "Backend fallback deps merged into .local/api_deps"
 }
 
+is_windows_shell() {
+  case "$(uname -s)" in
+    MINGW*|CYGWIN*|MSYS*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 ensure_node_runtime() {
   use_repo_root
+  if is_windows_shell; then
+    require_cmd node
+    require_cmd npm
+    return
+  fi
   require_cmd curl
   require_cmd tar
   if [[ -x "$NODE_BIN" && -f "$NPM_CLI" ]]; then
@@ -65,6 +77,10 @@ ensure_node_runtime() {
 
 npm_cli() {
   ensure_node_runtime
+  if is_windows_shell; then
+    npm "$@"
+    return
+  fi
   PATH="$NODE_DIR/bin:$PATH" "$NODE_BIN" "$NPM_CLI" "$@"
 }
 

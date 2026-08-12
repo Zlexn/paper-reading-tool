@@ -24,6 +24,7 @@ import {
   SelectedTextSpeechPracticeReport,
   SelectedTextReviewResponse,
   SelectedTextTranslateResponse,
+  SpeechModelInstallResult,
   SpeechPracticeReport,
   TranslationReview,
   UpdatedGlobalGlossaryTerm,
@@ -75,6 +76,11 @@ export const api = {
     request<RuntimeSettings>("/settings", {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+  installSpeechModel: (modelSize: string) =>
+    request<SpeechModelInstallResult>("/speech/model/install", {
+      method: "POST",
+      body: JSON.stringify({ model_size: modelSize }),
     }),
   papers: () => request<PaperSummary[]>("/papers"),
   paperDetail: (paperId: string) => request<PaperDetail>(`/papers/${paperId}`),

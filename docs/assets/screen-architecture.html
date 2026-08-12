@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; width: 1500px; height: 950px; background: #eef3fb; font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif; color: #172033; }
+.shell { padding: 34px; height: 100%; }
+.board { height: 100%; background: #fff; border: 1px solid #cbd5e1; border-radius: 22px; box-shadow: 0 22px 55px rgba(15,23,42,.2); padding: 30px; }
+h1 { margin: 0 0 6px; color: #0f2e55; font-size: 30px; }
+.subtitle { color: #64748b; margin-bottom: 26px; }
+.layers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+.layer { border: 1px solid #dbe3ef; border-radius: 18px; padding: 18px; background: #f8fafc; min-height: 430px; }
+.layer h2 { margin: 0 0 14px; color: #1f4e79; font-size: 21px; }
+.item { background: #fff; border: 1px solid #dbe3ef; border-radius: 12px; padding: 12px; margin: 10px 0; line-height: 1.5; }
+.item b { color: #0f172a; }
+.arrow { text-align: center; font-size: 32px; color: #94a3b8; padding-top: 190px; }
+.bottom { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 16px; margin-top: 22px; }
+.card { border: 1px solid #cbd5e1; border-radius: 16px; padding: 15px; background: #fbfdff; }
+.card h3 { margin: 0 0 7px; color: #0f2e55; }
+.card p { margin: 0; line-height: 1.6; color: #475569; }
+</style>
+</head>
+<body>
+<div class="shell"><div class="board">
+  <h1>系统架构与工程链路</h1>
+  <div class="subtitle">本地优先数据层 + 检索增强问答 + 大模型能力 + 桌面端交付</div>
+  <div class="layers">
+    <div class="layer"><h2>用户侧</h2><div class="item"><b>PDF 阅读</b><br>上传或登记本地论文</div><div class="item"><b>选中文本</b><br>翻译、解释、点评、朗读</div><div class="item"><b>论文助手</b><br>总结、方法、贡献、文献</div></div>
+    <div class="layer"><h2>前端层</h2><div class="item"><b>Next.js / React</b><br>阅读器、侧栏、浮层交互</div><div class="item"><b>Runtime Settings</b><br>模型 Key、检索开关、数据目录</div><div class="item"><b>PDF Viewer</b><br>react-pdf / pdfjs worker</div></div>
+    <div class="layer"><h2>服务层</h2><div class="item"><b>FastAPI</b><br>论文、问答、术语、语音接口</div><div class="item"><b>LLM Service</b><br>DeepSeek、缓存、JSON 解析</div><div class="item"><b>Scholarly Search</b><br>Semantic Scholar / arXiv / Crossref / Unpaywall</div></div>
+    <div class="layer"><h2>本地数据</h2><div class="item"><b>SQLite + FTS5</b><br>段落存储与全文检索</div><div class="item"><b>Local Files</b><br>PDF、音频、缓存、模型</div><div class="item"><b>Electron</b><br>桌面壳、后端进程、健康检查</div></div>
+  </div>
+  <div class="bottom">
+    <div class="card"><h3>可靠性</h3><p>回答先检索论文证据；未配置模型时降级为本地检索；外部检索关闭时不编造论文。</p></div>
+    <div class="card"><h3>成本控制</h3><p>LLM 缓存复用；真实 API smoke 只跑小样本。</p></div>
+    <div class="card"><h3>交付验证</h3><p>seed、smoke、回归、Windows 打包、分发安全扫描。</p></div>
+  </div>
+</div></div>
+</body>
+</html>
